@@ -1,0 +1,2013 @@
+import { useEditor, EditorContent } from '@tiptap/react'
+import Heading from '@tiptap/extension-heading'
+import Bold from '@tiptap/extension-bold'
+import Italic from '@tiptap/extension-italic'
+import Document from '@tiptap/extension-document'
+import Underline from '@tiptap/extension-underline'
+import Strike from '@tiptap/extension-strike'
+import Link from '@tiptap/extension-link'
+import TextAlign from '@tiptap/extension-text-align'
+import { BulletList, ListItem, OrderedList, TaskList, TaskItem } from '@tiptap/extension-list'
+import Paragraph from '@tiptap/extension-paragraph'
+import Text from '@tiptap/extension-text'
+import { Placeholder } from '@tiptap/extensions'
+import CollaborationCaret from '@tiptap/extension-collaboration-caret'
+import { ResizableImage } from './ResizableImage'
+import { CodeBlockButton } from '@/components/tiptap-ui/code-block-button'
+import CodeBlock from '@tiptap/extension-code-block'
+import RenameModal from './RenameModal'
+import {
+  MdMenu, MdClose, MdSave, MdLogout, MdDownload, MdImage, MdHistory, MdUndo,
+  MdRedo, MdHome, MdDarkMode, MdLightMode
+} from 'react-icons/md'
+import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'
+import { MdFormatBold, MdFormatItalic, MdFormatUnderlined, MdFormatStrikethrough, MdCheckBox, MdLink } from 'react-icons/md'
+import { AiOutlineOrderedList, AiOutlineUnorderedList } from 'react-icons/ai'
+import { MdFormatAlignLeft, MdFormatAlignCenter, MdFormatAlignRight } from 'react-icons/md'
+import { MdLooksOne, MdLooksTwo, MdLooks3 } from 'react-icons/md'
+import { VscSaveAll } from "react-icons/vsc";
+import { FaFilePdf, FaFileWord } from 'react-icons/fa'
+import './editor.css'
+import { FontFamily } from './FontFamily'
+import InviteCollaborator from './InviteCollaborator'
+import Collaborators from './collaborators'
+import NotificationBell from './NotificationBell'
+import SlashCommandMenu from './SlashCommandMenu'
+import FloatingBubbleMenu from './FloatingBubbleMenu'
+import EditorStatusBar from './EditorStatusBar'
+import CommentsPanel from './CommentsPanel'
+import ActivityFeedPanel from './ActivityFeedPanel'
+import { MessageSquare, Activity, FileCode } from 'lucide-react'
+import { getTemplateById } from '../utils/templates'
+import { htmlToMarkdown, validateEditorImageFile } from '../utils/exportMarkdown'
+import { logDocumentActivity } from '../utils/activity'
+import { getInitialDarkMode, setThemeMode } from '../utils/theme'
+import { useNavigate } from "react-router-dom"
+import { supabase } from "./supabase_client"
+import { saveAs } from "file-saver"
+import htmlDocx from "html-docx-js/dist/html-docx"
+import jsPDF from "jspdf"
+import Collaboration from '@tiptap/extension-collaboration'
+import * as Y from 'yjs'
+import { HocuspocusProvider } from '@hocuspocus/provider'
+import SyncraftLoader from './Loader'
+import { TableKit } from '@tiptap/extension-table'
+import { IndexeddbPersistence } from "y-indexeddb";
+import SaveVersionModal from './SaveVersionModal';
+import TableMenuDropdown from './TableMenuDropdown'
+import VersionHistoryModal, { shouldCreateAutoSnapshot } from "./VersionHistoryModal";
+import AlertToast from './AlertToast'
+import './AlertToast.css'
+
+// ✅ Move outside component to prevent recreation
+function stringToColor(str) {
+  let hash = 0
+  for (let i = 0; i < str.length; i++) {
+    hash = str.charCodeAt(i) + ((hash << 5) - hash)
+  }
+  let color = '#'
+  for (let i = 0; i < 3; i++) {
+    const value = (hash >> (i * 8)) & 0xff
+    color += ('00' + value.toString(16)).slice(-2)
+  }
+  return color
+}
+
+const Tiptap = ({ docId, user, isPublicGuest = false }) => {
+  const renderCountRef = useRef(0)
+  renderCountRef.current++
+  console.log("🌀 Tiptap render count:", renderCountRef.current, "for docId:", docId, "user:", user?.email)
+
+  const navigate = useNavigate()
+  const [showDownloadMenu, setShowDownloadMenu] = useState(false)
+  const [showRenameModal, setShowRenameModal] = useState(false)
+  const [currentTitle, setCurrentTitle] = useState("")
+  const [userRole, setUserRole] = useState(null)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [showHistory, setShowHistory] = useState(false)
+  const [versions, setVersions] = useState([])
+  const [isLoadingVersions, setIsLoadingVersions] = useState(false)
+  const [showSaveVersionModal, setShowSaveVersionModal] = useState(false);
+  const [showComments, setShowComments] = useState(false);
+  const [showActivity, setShowActivity] = useState(false);
+  const [currentFont, setCurrentFont] = useState('default')
+  const [alerts, setAlerts] = useState([])
+
+  // Helper function to show alerts
+  const showAlert = (message, type = "success", duration = 3000) => {
+    const id = Date.now()
+    setAlerts(prev => [...prev, { id, message, type, duration }])
+  }
+
+  // Function to remove an alert
+  const removeAlert = (id) => {
+    setAlerts(prev => prev.filter(alert => alert.id !== id))
+  }
+
+
+  // ✅ NEW STATE VARIABLES FOR BETTER RECONNECTION HANDLING
+  const [isInitialLoad, setIsInitialLoad] = useState(true)
+  const [isReconnecting, setIsReconnecting] = useState(false)
+  const [connectionStatus, setConnectionStatus] = useState("connecting")
+  const [darkMode, setDarkMode] = useState(getInitialDarkMode)
+  const [showImageModal, setShowImageModal] = useState(false)
+  const [imageUrlInput, setImageUrlInput] = useState("")
+  const [uploadingImage, setUploadingImage] = useState(false)
+  const [showLinkModal, setShowLinkModal] = useState(false)
+  const [linkUrlInput, setLinkUrlInput] = useState("")
+  const [showLeaveModal, setShowLeaveModal] = useState(false)
+  const [docStats, setDocStats] = useState({ words: 0, chars: 0 })
+  const [bubbleMenuPos, setBubbleMenuPos] = useState(null)
+  const [slashMenu, setSlashMenu] = useState(null)
+  const lastSavedTitleRef = useRef("")
+  const lastAutoSnapshotTextRef = useRef("")
+
+  const toggleTheme = () => {
+    setDarkMode((prev) => {
+      const next = !prev
+      setThemeMode(next)
+      return next
+    })
+  }
+
+  useEffect(() => {
+    if (!showImageModal && !showLeaveModal) return
+    const handleEsc = (e) => {
+      if (e.key === "Escape") {
+        setShowImageModal(false)
+        setShowLeaveModal(false)
+      }
+    }
+    window.addEventListener("keydown", handleEsc)
+    return () => window.removeEventListener("keydown", handleEsc)
+  }, [showImageModal, showLeaveModal])
+
+  // ✅ Use refs to ensure provider is created only once per docId
+  const providerRef = useRef(null)
+  const ydocRef = useRef(null)
+  const currentDocIdRef = useRef(null)
+  const [providerSynced, setProviderSynced] = useState(false)
+
+
+
+  // ✅ Create provider only once per docId using refs
+  if (currentDocIdRef.current !== docId) {
+    console.log("🌐 Creating NEW provider for:", docId)
+
+    // Cleanup old provider if docId changed
+    if (providerRef.current) {
+      console.log("🧹 Cleaning up old provider")
+      providerRef.current.disconnect()
+      providerRef.current.destroy()
+    }
+    if (ydocRef.current) {
+      ydocRef.current.destroy()
+    }
+
+    currentDocIdRef.current = docId
+    ydocRef.current = new Y.Doc()
+
+
+
+    // ✅ Persist Y.Doc to IndexedDB for offline support
+    if (typeof window !== "undefined") {
+      const persistence = new IndexeddbPersistence(docId, ydocRef.current)
+
+      persistence.on("synced", () => {
+        console.log("💾 IndexedDB loaded for doc:", docId)
+      })
+    }
+
+    const WS_URL = process.env.REACT_APP_WS_URL || "ws://localhost:1234"
+
+
+    // ✅ ENHANCED PROVIDER WITH CONNECTION PRESERVATION & JWT AUTH
+    providerRef.current = new HocuspocusProvider({
+      url: WS_URL,
+      name: docId,
+      document: ydocRef.current,
+      token: async () => {
+        const { data } = await supabase.auth.getSession()
+        return data?.session?.access_token || ""
+      },
+      preserveConnection: true,
+      maxReconnectTimeout: 2000,
+      onAuthenticationFailed: ({ reason }) => {
+        console.error("WebSocket authentication failed:", reason)
+        setConnectionStatus("disconnected")
+        showAlert("WebSocket permission denied or session expired.", "error")
+      },
+      onStatus: ({ status }) => {
+        console.log('Connection status:', status)
+        setConnectionStatus(status)
+        if (status === 'connecting') {
+          setIsReconnecting(true)
+        } else if (status === 'connected') {
+          setIsReconnecting(false)
+        }
+      },
+      onSynced: () => {
+        setConnectionStatus("connected")
+        setIsReconnecting(false)
+      },
+      onDisconnect: () => {
+        setConnectionStatus("disconnected")
+        console.log('Disconnected - will auto-reconnect')
+      }
+    })
+
+    setProviderSynced(false)
+  }
+
+  const ydoc = ydocRef.current
+  const provider = providerRef.current
+
+
+  // ✅ Wait for provider to sync before initializing editor
+  useEffect(() => {
+    if (!provider) return
+
+    const handleSync = (synced) => {
+      console.log("🔄 Provider synced:", synced)
+      setProviderSynced(synced)
+
+      // ✅ Mark initial load as complete
+      if (synced && isInitialLoad) {
+        setIsInitialLoad(false)
+      }
+
+      // ✅ Clear reconnecting state
+      if (synced) {
+        setIsReconnecting(false)
+      }
+    }
+
+    provider.on('synced', handleSync)
+
+    // Check if already synced
+    if (provider.isSynced) {
+      setProviderSynced(true)
+      setIsInitialLoad(false)
+    }
+
+    return () => {
+      provider.off('synced', handleSync)
+    }
+  }, [provider, isInitialLoad])
+
+  // ✅ Cleanup only on component unmount
+  useEffect(() => {
+    return () => {
+      console.log("🧹 Component unmounting - cleaning up provider")
+      if (providerRef.current) {
+        providerRef.current.disconnect()
+        providerRef.current.destroy()
+        providerRef.current = null
+      }
+      if (ydocRef.current) {
+        ydocRef.current.destroy()
+        ydocRef.current = null
+      }
+
+
+      currentDocIdRef.current = null
+    }
+  }, [])
+
+  // Load content from Supabase only after provider is synced
+  useEffect(() => {
+    if (!providerSynced) return
+
+    const loadContent = async () => {
+      const { data, error } = await supabase
+        .from("documents")
+        .select("title, content")
+        .eq("id", docId)
+        .single()
+
+      if (error) {
+        console.error("Error loading content:", error)
+        return
+      }
+
+      if (data?.title) {
+        setCurrentTitle(data.title)
+        lastSavedTitleRef.current = data.title
+      }
+
+      if (data?.content) {
+        try {
+          const binaryString = atob(data.content)
+          const update = new Uint8Array(binaryString.length)
+          for (let i = 0; i < binaryString.length; i++) {
+            update[i] = binaryString.charCodeAt(i)
+          }
+          Y.applyUpdate(ydoc, update)
+          console.log("Loaded saved content into Y.Doc")
+
+        } catch (err) {
+          console.error("Error decoding Y.Doc:", err)
+        }
+      }
+    }
+    loadContent()
+  }, [docId, ydoc, providerSynced])
+
+  // Record recently viewed document (F16) & apply pending template when doc is empty (F15)
+  useEffect(() => {
+    if (!docId || !user?.id || user.id === "public-guest") return
+    const nowIso = new Date().toISOString()
+
+    try {
+      const storageKey = `codraft-recent-${user.id}`
+      const existing = JSON.parse(localStorage.getItem(storageKey) || "{}")
+      existing[docId] = nowIso
+      localStorage.setItem(storageKey, JSON.stringify(existing))
+    } catch {
+      // ignore storage quota errors
+    }
+
+    supabase
+      .from("document_views")
+      .upsert(
+        { user_id: user.id, document_id: docId, last_opened_at: nowIso },
+        { onConflict: "user_id,document_id" }
+      )
+      .then(() => {})
+      .catch(() => {})
+
+    supabase
+      .from("documents")
+      .update({ last_opened_at: nowIso })
+      .eq("id", docId)
+      .then(() => {})
+      .catch(() => {})
+  }, [docId, user?.id])
+
+  // Fetch user role
+  useEffect(() => {
+    const fetchUserRole = async () => {
+      if (isPublicGuest || user?.id === "public-guest") {
+        setUserRole("viewer")
+        return
+      }
+      if (!user?.id || !docId) return
+      console.log("Fetching role for user:", user.id, "and doc:", docId)
+
+      const { data: docData, error: docError } = await supabase
+        .from("documents")
+        .select("owner_id")
+        .eq("id", docId)
+        .maybeSingle()
+
+      if (docError) {
+        console.error("Error fetching document owner:", docError)
+        return
+      }
+
+      if (docData?.owner_id === user.id) {
+        setUserRole("owner")
+        return
+      }
+
+      const { data: collabData, error: collabError } = await supabase
+        .from("collaborators")
+        .select("role")
+        .eq("document_id", docId)
+        .eq("user_id", user.id)
+        .single()
+
+      console.log("collabData:", collabData)
+      console.log("collabError:", collabError)
+
+      if (collabError && collabError.code !== "PGRST116") {
+        console.error("Error fetching collaborator role:", collabError)
+        return
+      }
+
+      if (collabData?.role === "editor") {
+        setUserRole("editor")
+      } else if (collabData?.role === "viewer") {
+        setUserRole("viewer")
+      } else {
+        setUserRole("UnidentifiedUser")
+      }
+    }
+
+    fetchUserRole()
+  }, [docId, user?.id, isPublicGuest])
+
+  console.log("User Role:", userRole)
+
+  const isOwner = userRole === "owner"
+  const isEditor = userRole === "editor"
+  const isViewer = userRole === "viewer"
+
+  // ✅ Memoize user info to prevent extensions from recreating
+  const userInfo = useMemo(() => ({
+    name: user?.email || "Anonymous",
+    color: stringToColor(user?.email || "anon")
+  }), [user?.email])
+
+  // ✅ Memoize extensions - will only recreate if dependencies change
+  const extensions = useMemo(() => {
+    console.log("📦 Creating extensions array")
+    return [
+      Document,
+      Paragraph,
+      FontFamily,
+      Text,
+      BulletList,
+      ListItem,
+      OrderedList,
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      Heading.configure({
+        levels: [1, 2, 3],
+      }),
+      TableKit.configure({
+        resizable: true,
+      }),
+      Bold,
+      Italic,
+      Underline,
+      Strike,
+      Link.configure({
+        openOnClick: false,
+        autolink: true,
+        linkOnPaste: true,
+      }),
+      ResizableImage,
+      Collaboration.configure({
+        document: ydoc,
+      }),
+      TextAlign.configure({
+        types: ['heading', 'paragraph'],
+      }),
+      CodeBlock.configure({ HTMLAttributes: { class: 'my-code-block' } }),
+      CollaborationCaret.configure({
+        provider: provider,
+        user: userInfo,
+      }),
+      Placeholder.configure({
+        placeholder: 'Write something… It will be shared with everyone else looking at this document.',
+      }),
+    ]
+  }, [ydoc, provider, userInfo])
+
+  // ✅ Create editor with dependency array - only after provider is synced
+  const editor = useEditor({
+    extensions,
+    editable: userRole !== "viewer",
+  }, [extensions, providerSynced])
+
+  // Update editability and word/character count when editor updates
+  useEffect(() => {
+    if (editor && userRole !== null) {
+      editor.setEditable(userRole !== "viewer")
+    }
+  }, [editor, userRole])
+
+  // Apply pending starter template once provider is synced and document is blank
+  useEffect(() => {
+    if (!editor || !providerSynced || !ydoc || !docId) return
+    const pendingKey = `codraft-pending-template-${docId}`
+    const pendingTplId = localStorage.getItem(pendingKey)
+    if (!pendingTplId) return
+
+    const fragment = ydoc.getXmlFragment("default")
+    if (fragment.length === 0 && !editor.getText().trim()) {
+      const tpl = getTemplateById(pendingTplId)
+      if (tpl?.html) {
+        editor.commands.setContent(tpl.html)
+      }
+    }
+    localStorage.removeItem(pendingKey)
+  }, [editor, providerSynced, ydoc, docId])
+
+  // F50: Periodic automatic snapshots when meaningful content changed
+  useEffect(() => {
+    if (!editor || !providerSynced || !ydoc || !docId) return
+    if (isPublicGuest || (userRole !== "owner" && userRole !== "editor")) return
+
+    lastAutoSnapshotTextRef.current = editor.getText().trim()
+    const intervalId = setInterval(() => {
+      const currentText = editor.getText()
+      if (shouldCreateAutoSnapshot(lastAutoSnapshotTextRef.current, currentText)) {
+        lastAutoSnapshotTextRef.current = currentText.trim()
+        saveSnapshot(docId, ydoc, {
+          isAutoSave: true,
+          versionName: "Auto snapshot",
+          userId: user?.id || null,
+          authorEmail: user?.email || null,
+        })
+      }
+    }, 60000)
+
+    return () => clearInterval(intervalId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, providerSynced, ydoc, docId, userRole, isPublicGuest])
+
+  useEffect(() => {
+    if (!editor) return
+    const updateStats = () => {
+      const text = editor.getText().trim()
+      const words = text ? text.split(/\s+/).length : 0
+      setDocStats({ words, chars: text.length })
+    }
+    const updateFloatingMenus = () => {
+      if (!editor.isEditable) {
+        setBubbleMenuPos(null)
+        setSlashMenu(null)
+        return
+      }
+      const { from, to, empty, $from } = editor.state.selection
+      if (!empty && to > from) {
+        try {
+          const start = editor.view.coordsAtPos(from)
+          const end = editor.view.coordsAtPos(to)
+          setBubbleMenuPos({
+            top: Math.max(56, Math.min(start.top, end.top) - 48),
+            left: (start.left + end.left) / 2,
+          })
+        } catch {
+          setBubbleMenuPos(null)
+        }
+      } else {
+        setBubbleMenuPos(null)
+      }
+
+      if (empty) {
+        const textBefore = $from.parent.textBetween(0, $from.parentOffset, "\n", "\0")
+        const match = textBefore.match(/(?:^|\s)\/([a-zA-Z0-9]*)$/)
+        if (match) {
+          try {
+            const coords = editor.view.coordsAtPos(from)
+            const query = match[1].toLowerCase()
+            const rangeStart = from - match[1].length - 1
+            setSlashMenu({
+              top: coords.bottom + 8,
+              left: Math.min(coords.left, window.innerWidth - 260),
+              query,
+              from: rangeStart,
+              to: from,
+            })
+          } catch {
+            setSlashMenu(null)
+          }
+        } else {
+          setSlashMenu(null)
+        }
+      } else {
+        setSlashMenu(null)
+      }
+    }
+
+    updateStats()
+    editor.on("update", updateStats)
+    editor.on("update", updateFloatingMenus)
+    editor.on("selectionUpdate", updateFloatingMenus)
+    return () => {
+      editor.off("update", updateStats)
+      editor.off("update", updateFloatingMenus)
+      editor.off("selectionUpdate", updateFloatingMenus)
+    }
+  }, [editor])
+
+  // Broadcast live local typing indicator over Yjs awareness (F22)
+  useEffect(() => {
+    if (!editor || !provider?.awareness) return
+    let idleTimer = null
+
+    const handleLocalUpdate = ({ transaction }) => {
+      if (transaction?.getMeta && transaction.getMeta("y-sync$")) return
+      if (!editor.isEditable) return
+
+      provider.awareness.setLocalStateField("typing", {
+        isTyping: true,
+        lastTypedAt: Date.now(),
+      })
+
+      if (idleTimer) clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => {
+        provider.awareness.setLocalStateField("typing", {
+          isTyping: false,
+          lastTypedAt: Date.now(),
+        })
+      }, 2200)
+    }
+
+    editor.on("update", handleLocalUpdate)
+    return () => {
+      if (idleTimer) clearTimeout(idleTimer)
+      editor.off("update", handleLocalUpdate)
+      provider.awareness.setLocalStateField("typing", { isTyping: false })
+    }
+  }, [editor, provider])
+
+  const slashItems = useMemo(() => [
+    {
+      id: "h1",
+      label: "Heading 1",
+      desc: "Large section heading",
+      run: (ed) => ed.chain().focus().toggleHeading({ level: 1 }).run(),
+    },
+    {
+      id: "h2",
+      label: "Heading 2",
+      desc: "Medium section heading",
+      run: (ed) => ed.chain().focus().toggleHeading({ level: 2 }).run(),
+    },
+    {
+      id: "bullet",
+      label: "Bullet List",
+      desc: "Unordered bullet points",
+      run: (ed) => ed.chain().focus().toggleBulletList().run(),
+    },
+    {
+      id: "ordered",
+      label: "Numbered List",
+      desc: "Ordered step list",
+      run: (ed) => ed.chain().focus().toggleOrderedList().run(),
+    },
+    {
+      id: "task",
+      label: "Task Checklist",
+      desc: "Interactive checkbox list",
+      run: (ed) => ed.chain().focus().toggleTaskList().run(),
+    },
+    {
+      id: "strike",
+      label: "Strikethrough",
+      desc: "Cross out selected text",
+      run: (ed) => ed.chain().focus().toggleStrike().run(),
+    },
+    {
+      id: "link",
+      label: "Hyperlink",
+      desc: "Add or edit a web link",
+      run: () => {
+        setLinkUrlInput("")
+        setShowLinkModal(true)
+      },
+    },
+    {
+      id: "code",
+      label: "Code Block",
+      desc: "Monospace code snippet",
+      run: (ed) => ed.chain().focus().toggleCodeBlock().run(),
+    },
+    {
+      id: "table",
+      label: "Table (3×3)",
+      desc: "Insert resizable table",
+      run: (ed) => ed.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
+    },
+    {
+      id: "image",
+      label: "Image",
+      desc: "Embed image by URL",
+      run: () => {
+        setImageUrlInput("")
+        setShowImageModal(true)
+      },
+    },
+  ], [])
+
+  const filteredSlashItems = slashMenu
+    ? slashItems.filter(
+        (item) =>
+          item.label.toLowerCase().includes(slashMenu.query) ||
+          item.id.includes(slashMenu.query)
+      )
+    : []
+
+  const executeSlashCommand = useCallback((item) => {
+    if (!editor || !slashMenu) return
+    editor.chain().focus().deleteRange({ from: slashMenu.from, to: slashMenu.to }).run()
+    item.run(editor)
+    setSlashMenu(null)
+  }, [editor, slashMenu])
+
+  const commitInlineTitle = async () => {
+    const trimmed = currentTitle.trim() || "Untitled Document"
+    setCurrentTitle(trimmed)
+    if (trimmed === lastSavedTitleRef.current || !(isOwner || isEditor)) return
+    const { error } = await supabase
+      .from("documents")
+      .update({ title: trimmed })
+      .eq("id", docId)
+    if (error) {
+      showAlert("Failed to update title", "error")
+    } else {
+      lastSavedTitleRef.current = trimmed
+      showAlert("Title updated", "success", 2000)
+    }
+  }
+
+  const addImage = useCallback(() => {
+    setImageUrlInput("")
+    setShowImageModal(true)
+  }, [])
+
+  const handleInsertImageSubmit = (e) => {
+    e.preventDefault()
+    const trimmed = imageUrlInput.trim()
+    if (trimmed && editor) {
+      editor.chain().focus().setImage({ src: trimmed }).run()
+    }
+    setShowImageModal(false)
+    setImageUrlInput("")
+  }
+
+  const handleImageFileUpload = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ""
+    if (!file || !editor) return
+
+    const errMsg = validateEditorImageFile(file)
+    if (errMsg) {
+      showAlert(errMsg, "error")
+      return
+    }
+
+    setUploadingImage(true)
+    try {
+      let imageUrl = ""
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_")
+      const path = `${docId}/${Date.now()}-${safeName}`
+      const { error: uploadErr } = await supabase.storage
+        .from("document-images")
+        .upload(path, file, { upsert: true })
+
+      if (!uploadErr) {
+        const { data } = supabase.storage.from("document-images").getPublicUrl(path)
+        imageUrl = data?.publicUrl || ""
+      }
+
+      if (!imageUrl) {
+        imageUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(String(reader.result || ""))
+          reader.onerror = () => reject(new Error("Could not read image file."))
+          reader.readAsDataURL(file)
+        })
+      }
+
+      editor.chain().focus().setImage({ src: imageUrl }).run()
+      setShowImageModal(false)
+      setImageUrlInput("")
+      showAlert("Image inserted", "success", 2000)
+    } catch (err) {
+      showAlert(err.message || "Failed to upload image.", "error")
+    } finally {
+      setUploadingImage(false)
+    }
+  }
+
+  const openLinkModal = () => {
+    if (!editor) return
+    const existingHref = editor.getAttributes("link")?.href || ""
+    setLinkUrlInput(existingHref)
+    setShowLinkModal(true)
+  }
+
+  const handleInsertLinkSubmit = (e) => {
+    e.preventDefault()
+    if (!editor) return
+    const trimmed = linkUrlInput.trim()
+    if (!trimmed) {
+      editor.chain().focus().extendMarkRange("link").unsetLink().run()
+      setShowLinkModal(false)
+      return
+    }
+
+    const withScheme = /^(https?:|mailto:|\/)/i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`
+
+    if (/^(javascript:|data:|vbscript:)/i.test(withScheme)) {
+      showAlert("Unsafe URL scheme is not allowed.", "error")
+      return
+    }
+
+    editor.chain().focus().extendMarkRange("link").setLink({ href: withScheme }).run()
+    setShowLinkModal(false)
+    setLinkUrlInput("")
+  }
+
+  const handleRemoveLink = () => {
+    if (!editor) return
+    editor.chain().focus().extendMarkRange("link").unsetLink().run()
+    setShowLinkModal(false)
+    setLinkUrlInput("")
+  }
+
+  useEffect(() => {
+    if (userRole && !["owner", "editor", "viewer"].includes(userRole)) {
+      alert("You do not have permission to access this document.")
+      navigate("/")
+    }
+  }, [userRole, navigate])
+
+  async function saveDocument(docId, ydoc) {
+    try {
+      const { data: docData, error: fetchError } = await supabase
+        .from("documents")
+        .select("title")
+        .eq("id", docId)
+        .single()
+
+      if (fetchError) {
+        console.error("Error fetching document title:", fetchError)
+        return
+      }
+
+      if (docData?.title === "Untitled Document") {
+        setCurrentTitle(docData.title)
+        setShowRenameModal(true)
+        setMobileMenuOpen(false)
+        return
+      }
+
+      const update = Y.encodeStateAsUpdate(ydoc)
+      const base64 = btoa(String.fromCharCode(...update))
+
+      const { error } = await supabase
+        .from("documents")
+        .update({ content: base64 })
+        .eq("id", docId)
+
+      if (error) {
+        console.error("Error saving document:", error)
+        showAlert("Failed to save document.", "error")
+      } else {
+        showAlert("Save successful", "success")
+        console.log("✅ Document saved to Supabase")
+        await saveSnapshot(docId, ydoc, {
+          isAutoSave: true,
+          userId: user?.id || null,
+        })
+      }
+      setMobileMenuOpen(false)
+    } catch (err) {
+      console.error("Unexpected error saving doc:", err)
+    }
+  }
+  async function saveSnapshot(
+    docId,
+    ydoc,
+    { isAutoSave = false, versionName = null, userId = null, authorEmail = null } = {}
+  ) {
+    try {
+      const update = Y.encodeStateAsUpdate(ydoc)
+      const base64 = btoa(String.fromCharCode(...update))
+      const resolvedAuthorEmail = authorEmail || user?.email || null
+
+      let { error } = await supabase
+        .from("document_versions")
+        .insert({
+          doc_id: docId,
+          snapshot: base64,
+          is_auto_save: isAutoSave,
+          version_name: versionName,
+          user_id: userId,
+          author_email: resolvedAuthorEmail,
+        })
+
+      if (error && String(error.message || "").includes("author_email")) {
+        const retry = await supabase.from("document_versions").insert({
+          doc_id: docId,
+          snapshot: base64,
+          is_auto_save: isAutoSave,
+          version_name: versionName,
+          user_id: userId,
+        })
+        error = retry.error
+      }
+
+      if (error) {
+        console.error("Error saving snapshot:", error)
+
+        // ❗ For manual saves, let caller (SaveVersionModal) handle the error
+        if (!isAutoSave) {
+          throw error
+        }
+        // For auto-saves, just log and continue
+        return
+      }
+
+      console.log("✅ Snapshot saved", { isAutoSave, versionName })
+
+      // Auto-prune auto-saves beyond the latest 20 to conserve storage
+      if (isAutoSave) {
+        const { data: oldAutos } = await supabase
+          .from("document_versions")
+          .select("id")
+          .eq("doc_id", docId)
+          .eq("is_auto_save", true)
+          .order("created_at", { ascending: false })
+          .range(20, 100)
+
+        if (oldAutos && oldAutos.length > 0) {
+          await supabase
+            .from("document_versions")
+            .delete()
+            .in("id", oldAutos.map((row) => row.id))
+        }
+      }
+    } catch (err) {
+      console.error("Unexpected error saving snapshot:", err)
+      if (!isAutoSave) {
+        // Re-throw for manual path so modal can show the error
+        throw err
+      }
+    }
+  }
+
+
+  async function loadVersions(docId) {
+    try {
+      setIsLoadingVersions(true)
+
+      let { data, error } = await supabase
+        .from("document_versions")
+        .select("id, created_at, version_name, is_auto_save, user_id, author_email")
+        .eq("doc_id", docId)
+        .order("created_at", { ascending: false })
+
+      if (error && String(error.message || "").includes("author_email")) {
+        const fallback = await supabase
+          .from("document_versions")
+          .select("id, created_at, version_name, is_auto_save, user_id")
+          .eq("doc_id", docId)
+          .order("created_at", { ascending: false })
+        data = fallback.data
+        error = fallback.error
+      }
+
+      if (error) {
+        console.error("Error loading versions:", error)
+        showAlert("Failed to load version history.", "error")
+        return
+      }
+
+      const enriched = (data || []).map((v) => ({
+        ...v,
+        author_email:
+          v.author_email || (v.user_id && v.user_id === user?.id ? user.email : null),
+      }))
+      setVersions(enriched)
+      setShowHistory(true)
+    } catch (err) {
+      console.error("Unexpected error loading versions:", err)
+    } finally {
+      setIsLoadingVersions(false)
+    }
+  }
+
+  async function previewVersion(versionId) {
+    try {
+      const { data, error } = await supabase
+        .from("document_versions")
+        .select("snapshot")
+        .eq("id", versionId)
+        .single()
+
+      if (error || !data?.snapshot) return ""
+
+      const binaryString = atob(data.snapshot)
+      const update = new Uint8Array(binaryString.length)
+      for (let i = 0; i < binaryString.length; i++) {
+        update[i] = binaryString.charCodeAt(i)
+      }
+
+      const tempDoc = new Y.Doc()
+      Y.applyUpdate(tempDoc, update)
+      const xml = tempDoc.getXmlFragment("default")
+      const lines = []
+      xml.toArray().forEach((node) => {
+        const text = node.toString().replace(/<[^>]+>/g, "").trim()
+        if (text) lines.push(text)
+      })
+      tempDoc.destroy()
+      return lines.join("\n")
+    } catch (err) {
+      console.error("Error previewing version:", err)
+      return ""
+    }
+  }
+
+  async function restoreVersion(versionId) {
+    try {
+      const { data, error } = await supabase
+        .from("document_versions")
+        .select("snapshot")
+        .eq("id", versionId)
+        .single()
+
+      if (error) {
+        console.error("Error fetching snapshot:", error)
+        alert("Failed to load selected version.")
+        return
+      }
+
+      if (!data?.snapshot) {
+        showAlert("No snapshot data found.", "error")
+        return
+      }
+
+      // F48: Preserve current state as a safety snapshot before restoring
+      await saveSnapshot(docId, ydoc, {
+        isAutoSave: true,
+        versionName: "Before restore",
+        userId: user?.id || null,
+        authorEmail: user?.email || null,
+      })
+
+      // Decode base64 → Uint8Array
+      const binaryString = atob(data.snapshot)
+      const update = new Uint8Array(binaryString.length)
+      for (let i = 0; i < binaryString.length; i++) {
+        update[i] = binaryString.charCodeAt(i)
+      }
+
+      // 🔁 1) Build a temporary Y.Doc that represents the saved version
+      const tempDoc = new Y.Doc()
+      Y.applyUpdate(tempDoc, update)
+
+      // Get the fragment Tiptap uses (default field)
+      const tempFragment = tempDoc.getXmlFragment('default')
+
+      // 🔁 2) Replace current document content with a clone of tempFragment
+      ydoc.transact(() => {
+        const fragment = ydoc.getXmlFragment('default')
+
+        // Remove all existing nodes
+        if (fragment.length) {
+          fragment.delete(0, fragment.length)
+        }
+
+        // Clone nodes from the snapshot doc into the live doc
+        const nodes = tempFragment.toArray().map(node => node.clone())
+
+        if (nodes.length) {
+          fragment.insert(0, nodes)
+        }
+      })
+
+      // 📝 3) (Optional but recommended) persist new state to `documents` table
+      try {
+        const newUpdate = Y.encodeStateAsUpdate(ydoc)
+        const newBase64 = btoa(String.fromCharCode(...newUpdate))
+
+        await supabase
+          .from("documents")
+          .update({ content: newBase64 })
+          .eq("id", docId)
+      } catch (persistErr) {
+        console.warn("Restored in editor, but failed to persist main document:", persistErr)
+      }
+
+      showAlert("Document restored from selected version", "success")
+      logDocumentActivity({
+        documentId: docId,
+        actorId: user?.id,
+        actorEmail: user?.email,
+        actionType: "version_restored",
+        summary: `${user?.email || "Collaborator"} restored a previous version`,
+      })
+      setShowHistory(false)
+    } catch (err) {
+      console.error("Unexpected error restoring version:", err)
+      showAlert("Failed to restore version.", "error")
+    }
+  }
+
+
+
+  const handleRenameAndSave = async (newTitle) => {
+    try {
+      const { error: titleError } = await supabase
+        .from("documents")
+        .update({ title: newTitle })
+        .eq("id", docId)
+
+      if (titleError) {
+        throw titleError
+      }
+
+      console.log(`📝 Title updated to: ${newTitle}`)
+
+      const update = Y.encodeStateAsUpdate(ydoc)
+      const base64 = btoa(String.fromCharCode(...update))
+
+      const { error: contentError } = await supabase
+        .from("documents")
+        .update({ content: base64 })
+        .eq("id", docId)
+
+      if (contentError) {
+        throw contentError
+      }
+
+      showAlert("✅ Document renamed and saved successfully", "success")
+      console.log("✅ Document saved to Supabase")
+
+      setShowRenameModal(false)
+    } catch (err) {
+      console.error("Error saving document:", err)
+      throw err
+    }
+  }
+
+  function addTableStyles(html) {
+    const parser = new DOMParser()
+    const doc = parser.parseFromString(html, "text/html")
+
+    // Style all tables
+    doc.querySelectorAll("table").forEach((table) => {
+      table.style.borderCollapse = "collapse"
+      table.style.width = table.style.width || "100%"
+    })
+
+    // Style all table headers and cells
+    doc.querySelectorAll("th, td").forEach((cell) => {
+      cell.style.border = cell.style.border || "1px solid #000"
+      cell.style.padding = cell.style.padding || "4px"
+      cell.style.verticalAlign = cell.style.verticalAlign || "top"
+    })
+
+    return doc.body.innerHTML
+  }
+
+  async function downloadAsDocx() {
+    if (!editor) return
+
+    try {
+      // 1) Get HTML from editor
+      let html = editor.getHTML()
+
+      // 2) Convert images to base64
+      let htmlWithBase64Images = await convertImagesToBase64(html)
+
+      // 3) Ensure empty paragraphs are preserved
+      htmlWithBase64Images = htmlWithBase64Images.replace(
+        /<p>(\s|<br\s*\/?>)*<\/p>/g,
+        "<p>&#8203;</p>"
+      )
+
+      // 4) Inject table borders & formatting
+      htmlWithBase64Images = addTableStyles(htmlWithBase64Images)
+
+      // 5) Build HTML document for conversion
+      const htmlContent = `<!DOCTYPE html>
+      <html>
+        <head><meta charset="utf-8" /></head>
+        <body>${htmlWithBase64Images}</body>
+      </html>`
+
+      // 6) Resolve filename from Supabase (fallback to docId)
+      let filename = `document-${docId}`
+      try {
+        const { data: docData, error: fetchError } = await supabase
+          .from('documents')
+          .select('title')
+          .eq('id', docId)
+          .single()
+
+        if (!fetchError && docData?.title) {
+          filename = String(docData.title)
+        }
+      } catch (err) {
+        console.warn('Could not fetch title for filename, using fallback.', err)
+      }
+
+      // 7) Sanitize filename and ensure .docx extension
+      const sanitize = (name) => {
+        const trimmed = name.trim()
+        const safe = trimmed.replace(/[/\\?%*:|"<>]/g, '-')
+        return safe || `document-${docId}`
+      }
+      filename = sanitize(filename)
+      if (!filename.toLowerCase().endsWith('.docx')) filename += '.docx'
+
+      // 8) Convert and trigger download
+      const converted = htmlDocx.asBlob(htmlContent)
+      saveAs(converted, filename)
+
+      setMobileMenuOpen(false)
+    } catch (error) {
+      console.error('Error exporting DOCX:', error)
+    }
+  }
+
+
+  async function downloadAsPDF() {
+    if (!editor) return
+    const element = document.createElement("div")
+    try {
+      const htmlWithBase64Images = await convertImagesToBase64(editor.getHTML())
+      const safeTitle = (currentTitle || `document-${docId}`)
+        .trim()
+        .replace(/[/\\?%*:|"<>]/g, "-") || `document-${docId}`
+
+      const htmlContent = `
+      <html>
+        <head>
+          <meta charset="utf-8">
+          <style>
+            @page { size: A4; margin: 20mm; }
+            body {
+              font-family: 'Times New Roman', serif;
+              font-size: 12pt;
+              line-height: 1.5;
+              color: #000;
+            }
+            h1, h2, h3 { font-weight: bold; margin-bottom: 8px; }
+            p { margin: 0 0 10px; }
+            ul, ol { margin: 10px 0; padding-left: 20px; }
+            img { display: block; max-width: 100%; }
+            table { border-collapse: collapse; width: 100%; margin: 10px 0; }
+            td, th { border: 1px solid #000; padding: 8px; }
+          </style>
+        </head>
+        <body>${htmlWithBase64Images}</body>
+      </html>
+    `
+
+      element.innerHTML = htmlContent
+      element.style.position = "fixed"
+      element.style.left = "-9999px"
+      element.style.width = "180mm"
+      document.body.appendChild(element)
+
+      const pdf = new jsPDF({
+        orientation: "portrait",
+        unit: "mm",
+        format: "a4",
+      })
+
+      await pdf.html(element, {
+        x: 10,
+        y: 10,
+        html2canvas: {
+          scale: 0.8,
+          useCORS: true,
+          allowTaint: true,
+        },
+        callback: function (docInstance) {
+          docInstance.save(`${safeTitle}.pdf`)
+        },
+      })
+      setShowDownloadMenu(false)
+      setMobileMenuOpen(false)
+    } catch (err) {
+      console.error("Error exporting PDF:", err)
+      showAlert("Failed to export PDF.", "error")
+    } finally {
+      if (element.parentNode) {
+        element.parentNode.removeChild(element)
+      }
+    }
+  }
+
+  function downloadAsMarkdown() {
+    if (!editor) return
+    try {
+      const md = htmlToMarkdown(editor.getHTML())
+      const safeTitle = (currentTitle || `document-${docId}`)
+        .trim()
+        .replace(/[/\\?%*:|"<>]/g, "-") || `document-${docId}`
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" })
+      saveAs(blob, `${safeTitle}.md`)
+      setShowDownloadMenu(false)
+      setMobileMenuOpen(false)
+    } catch (err) {
+      console.error("Error exporting Markdown:", err)
+      showAlert("Failed to export Markdown.", "error")
+    }
+  }
+
+  async function convertImagesToBase64(html) {
+    const parser = new DOMParser()
+    const doc = parser.parseFromString(html, 'text/html')
+    const images = doc.querySelectorAll('img')
+
+    const promises = Array.from(images).map(async (img) => {
+      try {
+        const src = img.getAttribute('src')
+
+        if (src.startsWith('data:')) {
+          return
+        }
+
+        const response = await fetch(src)
+        const blob = await response.blob()
+        const base64 = await blobToBase64(blob)
+
+        img.setAttribute('src', base64)
+      } catch (error) {
+        console.error('Error converting image:', error)
+      }
+    })
+
+    await Promise.all(promises)
+    return doc.body.innerHTML
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onloadend = () => resolve(reader.result)
+      reader.onerror = reject
+      reader.readAsDataURL(blob)
+    })
+  }
+
+  const handleLogout = async () => {
+    await supabase.auth.signOut()
+
+  }
+
+  // ✅ Show full loader only on true initial load
+  if (isInitialLoad && (!editor || !user?.email || !providerSynced)) {
+    return <SyncraftLoader message='Craft in Progress'></SyncraftLoader>
+  }
+
+
+  const handleUndo = () => {
+    if (!editor) return
+    editor.chain().focus().undo().run()
+  }
+
+  const handleRedo = () => {
+    if (!editor) return
+    editor.chain().focus().redo().run()
+  }
+
+  const handleGoHome = () => {
+    setShowLeaveModal(true)
+  }
+  return (
+    <div className={`editor-shell ${darkMode ? "dark" : ""}`}>
+      
+
+      <div className="control-group">
+        {/* Desktop Toolbar */}
+        <div className="toolbar desktop-toolbar">
+          <div className="group">
+            <button
+              onClick={handleGoHome}
+              className="icon-button home-button"
+              title="Go to Home"
+            >
+              <MdHome />
+            </button>
+            <input
+              type="text"
+              className="inline-doc-title"
+              value={currentTitle}
+              placeholder="Untitled Document"
+              disabled={!(isOwner || isEditor)}
+              onChange={(e) => setCurrentTitle(e.target.value)}
+              onBlur={commitInlineTitle}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.target.blur()
+                }
+              }}
+              aria-label="Document title"
+            />
+          </div>
+          {(isOwner || isEditor) && (
+            <div className="group">
+              <button
+                onClick={() => saveDocument(docId, ydoc)}
+                className="icon-button"
+                title="Save Document"
+              >
+                <MdSave />
+              </button>
+
+              {/* 🔖 Save named version (opens modal) */}
+              <button
+                onClick={() => setShowSaveVersionModal(true)}
+                className="icon-button"
+                title="Save Named Version"
+
+              >
+                <VscSaveAll />
+              </button>
+
+              <button
+                onClick={() => loadVersions(docId)}
+                className="icon-button"
+                title="Version History"
+              >
+                <MdHistory />
+              </button>
+            </div>
+          )}
+
+          <div className="group">
+            <button
+              onClick={handleUndo}
+              className="icon-button"
+              title="Undo"
+            >
+              <MdUndo />
+            </button>
+            <button
+              onClick={handleRedo}
+              className="icon-button"
+              title="Redo"
+            >
+              <MdRedo />
+            </button>
+          </div>
+
+
+          <div className="group">
+            <button onClick={() => editor.chain().focus().toggleBold().run()}
+              className={editor.isActive('bold') ? 'active' : ''}
+              title="Bold" aria-label="Bold">
+              <MdFormatBold />
+            </button>
+            <button onClick={() => editor.chain().focus().toggleItalic().run()}
+              className={editor.isActive('italic') ? 'active' : ''}
+              title="Italic" aria-label="Italic">
+              <MdFormatItalic />
+            </button>
+            <button onClick={() => editor.chain().focus().toggleUnderline().run()}
+              className={editor.isActive('underline') ? 'active' : ''}
+              title="Underline" aria-label="Underline">
+              <MdFormatUnderlined />
+            </button>
+            <button onClick={() => editor.chain().focus().toggleStrike().run()}
+              className={editor.isActive('strike') ? 'active' : ''}
+              title="Strikethrough" aria-label="Strikethrough">
+              <MdFormatStrikethrough />
+            </button>
+          </div>
+
+          <div className="group">
+            <button onClick={() => editor.chain().focus().toggleBulletList().run()}
+              className={editor.isActive('bulletList') ? 'active' : ''}
+              title="Bullet List" aria-label="Bullet List">
+              <AiOutlineUnorderedList />
+            </button>
+            <button onClick={() => editor.chain().focus().toggleOrderedList().run()}
+              className={editor.isActive('orderedList') ? 'active' : ''}
+              title="Numbered List" aria-label="Numbered List">
+              <AiOutlineOrderedList />
+            </button>
+            <button onClick={() => editor.chain().focus().toggleTaskList().run()}
+              className={editor.isActive('taskList') ? 'active' : ''}
+              title="Task Checklist" aria-label="Task Checklist">
+              <MdCheckBox />
+            </button>
+          </div>
+
+          <div className="group">
+            <button onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}>
+              <MdLooksOne />
+            </button>
+            <button onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}>
+              <MdLooksTwo />
+            </button>
+            <button onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}>
+              <MdLooks3 />
+            </button>
+          </div>
+
+          <div className="group">
+            <button onClick={() => editor.chain().focus().setTextAlign('left').run()}>
+              <MdFormatAlignLeft />
+            </button>
+            <button onClick={() => editor.chain().focus().setTextAlign('center').run()}>
+              <MdFormatAlignCenter />
+            </button>
+            <button onClick={() => editor.chain().focus().setTextAlign('right').run()}>
+              <MdFormatAlignRight />
+            </button>
+          </div>
+
+          <div className="group">
+            <button onClick={addImage} title="Insert or Upload Image" aria-label="Insert Image"><MdImage /></button>
+            <button
+              onClick={openLinkModal}
+              className={editor.isActive('link') ? 'active' : ''}
+              title="Insert Hyperlink"
+              aria-label="Insert Hyperlink"
+            >
+              <MdLink />
+            </button>
+          </div>
+
+          <div className="group">
+            <CodeBlockButton
+              editor={editor}
+              hideWhenUnavailable={true}
+              onToggled={() => console.log('Code block toggled!')}
+            />
+          </div>
+
+          <TableMenuDropdown editor={editor} />
+
+          <div className="group">
+            <select
+              value={currentFont}
+              onChange={(e) => {
+                const v = e.target.value
+                setCurrentFont(v)
+
+                if (v === 'default') {
+                  editor.chain().focus().unsetFontFamily().run()
+                } else {
+                  editor.chain().focus().setFontFamily(v).run()
+                }
+              }}
+              className="editor-font-select"
+              aria-label="Font family"
+            >
+              <option value="default">Font</option>
+              <option value="Plus Jakarta Sans">Plus Jakarta Sans</option>
+              <option value="Fraunces">Fraunces (Serif)</option>
+              <option value="Inter">Inter</option>
+              <option value="Georgia">Georgia</option>
+              <option value="JetBrains Mono">JetBrains Mono</option>
+            </select>
+          </div>
+
+          {(isOwner || isEditor) && (
+            <div className="group download-menu-wrapper">
+              <button
+                className="icon-button"
+                onClick={() => setShowDownloadMenu(true)}
+                title="Download Document"
+              >
+                <MdDownload />
+              </button>
+
+              {showDownloadMenu && (
+                <div
+                  className="download-menu"
+                  onMouseEnter={() => setShowDownloadMenu(true)}
+                  onMouseLeave={() => setShowDownloadMenu(false)}
+                >
+                  <button onClick={downloadAsPDF} className="download-option">
+                    <FaFilePdf className="format-icon pdf" />
+                    <span>PDF</span>
+                  </button>
+                  <button onClick={downloadAsDocx} className="download-option">
+                    <FaFileWord className="format-icon docx" />
+                    <span>DOCX</span>
+                  </button>
+                  <button onClick={downloadAsMarkdown} className="download-option">
+                    <FileCode className="format-icon md" size={16} />
+                    <span>Markdown (.md)</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {isOwner && (
+            <div>
+              <InviteCollaborator
+                documentId={docId}
+                documentTitle={currentTitle}
+                inviterEmail={user?.email}
+              />
+            </div>
+          )}
+
+          <div className="group toolbar-right-group">
+            <span
+              className={`sync-pill ${
+                isReconnecting || connectionStatus === "connecting"
+                  ? "syncing"
+                  : connectionStatus === "connected" && providerSynced
+                  ? "synced"
+                  : "offline"
+              }`}
+            >
+              <span className="sync-dot" aria-hidden="true" />
+              {isReconnecting || connectionStatus === "connecting"
+                ? "Syncing…"
+                : connectionStatus === "connected" && providerSynced
+                ? "Synced"
+                : "Offline (Local)"}
+            </span>
+            {isViewer && <span className="view-only-badge">View Only</span>}
+            <Collaborators provider={provider} />
+            {!isPublicGuest && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowComments((prev) => !prev)
+                    setShowActivity(false)
+                  }}
+                  className={`icon-button ${showComments ? "active" : ""}`}
+                  title="Comments & @Mentions"
+                  aria-label="Toggle comments panel"
+                  aria-pressed={showComments}
+                >
+                  <MessageSquare size={18} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowActivity((prev) => !prev)
+                    setShowComments(false)
+                  }}
+                  className={`icon-button ${showActivity ? "active" : ""}`}
+                  title="Document Activity Feed"
+                  aria-label="Toggle activity feed"
+                  aria-pressed={showActivity}
+                >
+                  <Activity size={18} />
+                </button>
+              </>
+            )}
+            <NotificationBell user={isPublicGuest ? null : user} variant="toolbar" />
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="icon-button"
+              title={darkMode ? "Light Mode" : "Dark Mode"}
+              aria-label="Toggle theme"
+              aria-pressed={darkMode}
+            >
+              {darkMode ? <MdLightMode /> : <MdDarkMode />}
+            </button>
+          </div>
+
+          <div className="group">
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="icon-button logout-button"
+              title="Logout"
+              aria-label="Logout"
+            >
+              <MdLogout />
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Hamburger Menu */}
+        <div className="mobile-only mobile-header">
+          <div className="mobile-collaborators">
+            <Collaborators provider={provider} />
+          </div>
+          <div className="mobile-header-actions">
+            <NotificationBell user={isPublicGuest ? null : user} variant="toolbar" />
+            <button
+              type="button"
+              className="hamburger-button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open menu"
+            >
+              <MdMenu />
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Menu Overlay */}
+        <div
+          className={`mobile-menu-overlay ${mobileMenuOpen ? 'open' : ''}`}
+          onClick={() => setMobileMenuOpen(false)}
+        />
+
+        {/* Mobile Menu Sidebar */}
+        <div className={`mobile-menu ${mobileMenuOpen ? 'open' : ''}`}>
+          <div className="mobile-menu-header">
+            <h3 style={{ margin: 0, fontSize: '1.1rem' }}>Menu</h3>
+            <button
+              onClick={() => setMobileMenuOpen(false)}
+              style={{ background: 'none', border: 'none', fontSize: '1.5rem', cursor: 'pointer', color: '#374151' }}
+            >
+              <MdClose />
+            </button>
+          </div>
+
+          <div className="mobile-menu-content">
+            {(isOwner || isEditor) && (
+              <div className="mobile-menu-section">
+                <div className="mobile-menu-section-title">Document</div>
+                <div className="mobile-menu-buttons">
+                  <button onClick={() => saveDocument(docId, ydoc)} className="mobile-menu-button">
+                    <MdSave /> Save Document
+                  </button>
+                  <button onClick={downloadAsPDF} className="mobile-menu-button">
+                    <FaFilePdf className="pdf" /> Download PDF
+                  </button>
+                  <button onClick={downloadAsDocx} className="mobile-menu-button">
+                    <FaFileWord className="docx" /> Download DOCX
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="mobile-menu-section">
+              <div className="mobile-menu-section-title">Formatting</div>
+              <div className="mobile-menu-buttons">
+                <button onClick={() => { editor.chain().focus().toggleBold().run(); setMobileMenuOpen(false); }} className="mobile-menu-button">
+                  <MdFormatBold /> Bold
+                </button>
+                <button onClick={() => { editor.chain().focus().toggleItalic().run(); setMobileMenuOpen(false); }} className="mobile-menu-button">
+                  <MdFormatItalic /> Italic
+                </button>
+                <button onClick={() => { editor.chain().focus().toggleUnderline().run(); setMobileMenuOpen(false); }} className="mobile-menu-button">
+                  <MdFormatUnderlined /> Underline
+                </button>
+              </div>
+            </div>
+
+            <div className="mobile-menu-section">
+              <div className="mobile-menu-section-title">Lists & Headings</div>
+              <div className="mobile-menu-buttons">
+                <button onClick={() => { editor.chain().focus().toggleBulletList().run(); setMobileMenuOpen(false); }} className="mobile-menu-button">
+                  <AiOutlineUnorderedList /> Bullet List
+                </button>
+                <button onClick={() => { editor.chain().focus().toggleOrderedList().run(); setMobileMenuOpen(false); }} className="mobile-menu-button">
+                  <AiOutlineOrderedList /> Numbered List
+                </button>
+                <button onClick={() => { editor.chain().focus().toggleHeading({ level: 1 }).run(); setMobileMenuOpen(false); }} className="mobile-menu-button">
+                  <MdLooksOne /> Heading 1
+                </button>
+                <button onClick={() => { editor.chain().focus().toggleHeading({ level: 2 }).run(); setMobileMenuOpen(false); }} className="mobile-menu-button">
+                  <MdLooksTwo /> Heading 2
+                </button>
+              </div>
+            </div>
+
+            <div className="mobile-menu-section">
+              <div className="mobile-menu-section-title">Alignment</div>
+              <div className="mobile-menu-buttons">
+                <button onClick={() => { editor.chain().focus().setTextAlign('left').run(); setMobileMenuOpen(false); }} className="mobile-menu-button">
+                  <MdFormatAlignLeft /> Align Left
+                </button>
+                <button onClick={() => { editor.chain().focus().setTextAlign('center').run(); setMobileMenuOpen(false); }} className="mobile-menu-button">
+                  <MdFormatAlignCenter /> Align Center
+                </button>
+                <button onClick={() => { editor.chain().focus().setTextAlign('right').run(); setMobileMenuOpen(false); }} className="mobile-menu-button">
+                  <MdFormatAlignRight /> Align Right
+                </button>
+              </div>
+            </div>
+
+            <div className="mobile-menu-section">
+              <div className="mobile-menu-section-title">Insert</div>
+              <div className="mobile-menu-buttons">
+                <button
+                  onClick={() => {
+                    addImage()
+                    setMobileMenuOpen(false)
+                  }}
+                  className="mobile-menu-button"
+                >
+                  <MdImage /> Add Image
+                </button>
+                <button
+                  onClick={() => {
+                    editor
+                      .chain()
+                      .focus()
+                      .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+                      .run()
+                    setMobileMenuOpen(false)
+                  }}
+                  className="mobile-menu-button"
+                >
+                  Insert Table
+                </button>
+                <button
+                  onClick={() => {
+                    editor.chain().focus().deleteTable().run()
+                    setMobileMenuOpen(false)
+                  }}
+                  className="mobile-menu-button"
+                >
+                  Delete Table
+                </button>
+              </div>
+            </div>
+
+            <div className="mobile-menu-section">
+              <div className="mobile-menu-buttons">
+                <button onClick={() => { handleLogout(); setMobileMenuOpen(false); }} className="mobile-menu-button logout-mobile">
+                  <MdLogout /> Logout
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <EditorContent className='editor-div' editor={editor} />
+
+      <FloatingBubbleMenu editor={editor} position={bubbleMenuPos} />
+
+      <SlashCommandMenu
+        slashMenu={slashMenu}
+        items={filteredSlashItems}
+        onExecute={executeSlashCommand}
+        onDismiss={() => setSlashMenu(null)}
+      />
+
+      <EditorStatusBar
+        words={docStats.words}
+        chars={docStats.chars}
+        isLiveSynced={connectionStatus === "connected" && providerSynced}
+      />
+
+      {showImageModal && (
+        <div
+          className="inline-modal-overlay"
+          onClick={() => setShowImageModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="insert-image-title"
+        >
+          <div className="inline-modal" onClick={(e) => e.stopPropagation()}>
+            <h3 id="insert-image-title">Insert or Upload Image</h3>
+            <div style={{ marginBottom: "0.75rem" }}>
+              <label
+                htmlFor="editor-image-file"
+                style={{ display: "block", fontSize: "0.85rem", fontWeight: 600, marginBottom: "0.35rem" }}
+              >
+                Upload image from device (PNG, JPEG, WebP, GIF · max 5MB)
+              </label>
+              <input
+                id="editor-image-file"
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                onChange={handleImageFileUpload}
+                disabled={uploadingImage}
+              />
+            </div>
+            <form onSubmit={handleInsertImageSubmit}>
+              <label
+                htmlFor="editor-image-url"
+                style={{ display: "block", fontSize: "0.85rem", fontWeight: 600, marginBottom: "0.35rem" }}
+              >
+                Or paste image URL
+              </label>
+              <input
+                id="editor-image-url"
+                type="url"
+                placeholder="https://example.com/image.png"
+                aria-label="Image URL"
+                value={imageUrlInput}
+                onChange={(e) => setImageUrlInput(e.target.value)}
+                disabled={uploadingImage}
+                required
+              />
+              <div className="inline-modal-actions">
+                <button type="button" className="btn-cancel" onClick={() => setShowImageModal(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn-confirm" disabled={uploadingImage}>
+                  {uploadingImage ? "Uploading..." : "Insert URL"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showLinkModal && (
+        <div
+          className="inline-modal-overlay"
+          onClick={() => setShowLinkModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="insert-link-title"
+        >
+          <div className="inline-modal" onClick={(e) => e.stopPropagation()}>
+            <h3 id="insert-link-title">Insert or Edit Hyperlink</h3>
+            <form onSubmit={handleInsertLinkSubmit}>
+              <input
+                type="text"
+                placeholder="https://example.com"
+                aria-label="Hyperlink URL"
+                value={linkUrlInput}
+                onChange={(e) => setLinkUrlInput(e.target.value)}
+                autoFocus
+              />
+              <div className="inline-modal-actions">
+                {editor?.isActive("link") && (
+                  <button type="button" className="btn-cancel" onClick={handleRemoveLink}>
+                    Remove Link
+                  </button>
+                )}
+                <button type="button" className="btn-cancel" onClick={() => setShowLinkModal(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn-confirm">
+                  Apply Link
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showLeaveModal && (
+        <div
+          className="inline-modal-overlay"
+          onClick={() => setShowLeaveModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="leave-editor-title"
+        >
+          <div className="inline-modal" onClick={(e) => e.stopPropagation()}>
+            <h3 id="leave-editor-title">Return to Dashboard?</h3>
+            <p className="inline-modal-desc">
+              Make sure you&apos;ve clicked Save if you want to persist a snapshot to the cloud.
+            </p>
+            <div className="inline-modal-actions">
+              <button type="button" className="btn-cancel" onClick={() => setShowLeaveModal(false)}>
+                Stay
+              </button>
+              <button type="button" className="btn-confirm" onClick={() => navigate("/")}>
+                Leave Editor
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showRenameModal && (
+        <RenameModal
+          currentTitle={currentTitle}
+          onRename={handleRenameAndSave}
+          onCancel={() => setShowRenameModal(false)}
+        />
+      )}
+      {showSaveVersionModal && (
+        <SaveVersionModal
+          onSave={async (versionName) => {
+            // This is what your modal calls
+            await saveSnapshot(docId, ydoc, {
+              isAutoSave: false,
+              versionName,
+              userId: user?.id || null,
+            })
+          }}
+          onCancel={() => setShowSaveVersionModal(false)}
+        />
+      )}
+      {showHistory && (
+        <VersionHistoryModal
+          versions={versions}
+          isLoading={isLoadingVersions}
+          onRestore={restoreVersion}
+          onPreview={previewVersion}
+          currentText={editor?.getText() || ""}
+          onClose={() => setShowHistory(false)}
+        />
+      )}
+      <CommentsPanel
+        isOpen={showComments}
+        onClose={() => setShowComments(false)}
+        documentId={docId}
+        documentTitle={currentTitle}
+        user={user}
+        canComment={userRole === "owner" || userRole === "editor"}
+        selectedQuote={
+          editor && !editor.state.selection.empty
+            ? editor.state.doc.textBetween(
+                editor.state.selection.from,
+                editor.state.selection.to,
+                " "
+              )
+            : ""
+        }
+      />
+      <ActivityFeedPanel
+        isOpen={showActivity}
+        onClose={() => setShowActivity(false)}
+        documentId={docId}
+      />
+      <div className="alert-container">
+        {alerts.map(alert => (
+          <AlertToast
+            key={alert.id}
+            message={alert.message}
+            type={alert.type}
+            duration={alert.duration}
+            onClose={() => removeAlert(alert.id)}
+          />
+        ))}
+      </div>
+
+    </div>
+  )
+}
+
+export default Tiptap

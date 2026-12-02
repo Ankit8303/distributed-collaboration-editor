@@ -1,0 +1,1008 @@
+/* --- Google Docs–Inspired Editor Layout --- */
+
+/* Toolbar Container */
+.control-group {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background-color: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+  border-bottom: 1px solid #e0e0e0;
+  padding: 0.5rem 1rem;
+}
+
+.my-code-block {
+  background-color: #F7F7F7 !important;
+  border-radius: 6px !important;
+  padding: 1rem !important;
+  border: 1px solid #ddd;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+/* Toolbar Button Group */
+.group {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  border-right: 1px solid #e5e7eb;
+  padding-right: 0.5rem;
+}
+
+.group:last-child {
+  border-right: none;
+}
+
+/* Toolbar Buttons */
+.toolbar button {
+  background: #fff;
+  border: none;
+  padding: 0.45rem;
+  font-size: 1.2rem;
+  border-radius: 6px;
+  cursor: pointer;
+  color: #444;
+  transition: all 0.15s ease;
+}
+
+.toolbar button:hover {
+  background: #e8eaed;
+  color: #202124;
+}
+
+.toolbar button.active {
+  background: linear-gradient(135deg, #0f766e 0%, #059669 100%);
+  color: #fff;
+}
+
+/* --- Editor Content Area --- */
+.editor-div {
+  display: flex;
+  justify-content: center;
+  margin: 2rem auto;
+  padding: 2rem;
+}
+
+/* Ensure modals are not affected by editor styles - Global override */
+[class*="-modal-overlay"],
+[class*="modal-overlay"] {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  z-index: 1000 !important;
+}
+
+[class*="-modal"]:not([class*="-overlay"]):not([class*="-message"]) {
+  position: relative !important;
+  margin: 0 auto !important;
+  transform: translateY(0) translateX(0) scale(1) !important;
+  opacity: 1 !important;
+}
+
+/* Paper-like page styling */
+.ProseMirror {
+  background-color: #fff;
+  width: 8.5in;
+  min-height: 11in;
+  padding-top: 1in;
+  padding-left: 1in;
+  padding-bottom: 1in;
+  padding-right: 1in;
+  box-shadow: 0 4px 24px rgba(15, 23, 42, 0.08);
+  border-radius: 10px;
+  border: 1px solid #e7e5e4;
+  font-family: var(--font-sans);
+  font-size: 1.02rem;
+  color: #1e293b;
+  line-height: 1.7;
+}
+
+.ProseMirror h1,
+.ProseMirror h2 {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+
+.editor-shell.dark .ProseMirror h1,
+.editor-shell.dark .ProseMirror h2 {
+  color: #f8fafc;
+}
+
+/* Focus effect for editor */
+.ProseMirror:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px #959595;
+}
+
+.tiptap img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.tiptap .ProseMirror-selectednode {
+  outline: 3px solid #3b82f6;
+}
+
+/* Ensure resize handles are visible */
+.tiptap [data-node-view-wrapper] {
+  position: relative;
+}
+
+/* --- Text Formatting --- */
+.tiptap h1, .ProseMirror h1 {
+  font-size: 2rem;
+  font-weight: bold;
+  margin-bottom: 1rem;
+}
+
+.tiptap h2, .ProseMirror h2 {
+  font-size: 1.6rem;
+  font-weight: bold;
+  margin-bottom: 0.75rem;
+}
+
+.tiptap h3, .ProseMirror h3 {
+  font-size: 1.3rem;
+  font-weight: 600;
+  margin-bottom: 0.5rem;
+}
+
+.tiptap p, .ProseMirror p {
+  margin-bottom: 1rem;
+}
+
+/* Lists */
+.tiptap ul, .ProseMirror ul,
+.tiptap ol, .ProseMirror ol {
+  margin: 0.75rem 0 0.75rem 2rem;
+}
+
+/* Images */
+.tiptap img, .ProseMirror img {
+  display: block;
+  margin: 1rem auto;
+  max-width: 100%;
+  border-radius: 8px;
+}
+
+/* Collaboration Carets (Google Docs-style) */
+.collaboration-carets__caret {
+  border-left: 2px solid #1a73e8;
+  margin-left: -1px;
+  position: relative;
+}
+
+.collaboration-carets__label {
+  position: absolute;
+  top: -1.4em;
+  left: 0;
+  background: #1a73e8;
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+
+/* Icon Button Styling */
+.icon-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: all 0.2s ease;
+  color: #374151;
+  font-size: 1.25rem;
+}
+
+.icon-button:hover {
+  background: #f3f4f6;
+  color: #0f766e;
+}
+
+.icon-button:active {
+  transform: scale(0.95);
+}
+
+/* Logout Button Special Styling */
+.logout-button:hover {
+  background: #fee;
+  color: #dc2626;
+}
+
+/* Download Menu Wrapper */
+.download-menu-wrapper {
+  position: relative;
+}
+
+/* Download Dropdown Menu */
+.download-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  background: white;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);
+  padding: 0.5rem;
+  min-width: 140px;
+  z-index: 1000;
+  animation: slideDown 0.2s ease-out;
+}
+
+@keyframes slideDown {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Download Options */
+.download-option {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.65rem 0.85rem;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: #374151;
+  transition: all 0.2s ease;
+  text-align: left;
+}
+
+.download-option:hover {
+  background: #f9fafb;
+  transform: translateX(3px);
+}
+
+.download-option:active {
+  transform: translateX(1px);
+}
+
+/* Format Icons */
+.format-icon {
+  font-size: 1.25rem;
+  flex-shrink: 0;
+}
+
+.format-icon.pdf {
+  color: #dc2626;
+}
+
+.format-icon.docx {
+  color: #059669;
+}
+
+.download-option:hover .format-icon.pdf {
+  color: #ef4444;
+}
+
+.download-option:hover .format-icon.docx {
+  color: #3b82f6;
+}
+
+/* Collaborator Avatar Animation */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+/* ============================================
+   MOBILE RESPONSIVE STYLES
+   ============================================ */
+
+/* Hamburger Menu Button */
+.hamburger-button {
+  display: none;
+  background: transparent;
+  border: none;
+  font-size: 1.5rem;
+  cursor: pointer;
+  padding: 0.5rem;
+  color: #374151;
+  transition: all 0.2s ease;
+}
+
+.hamburger-button:hover {
+  background: #f3f4f6;
+  border-radius: 6px;
+}
+
+/* Mobile Header */
+.mobile-header {
+  display: none;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+}
+
+.mobile-collaborators {
+  display: flex;
+  align-items: center;
+}
+
+/* Mobile Menu Overlay */
+.mobile-menu-overlay {
+  display: none;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: 999;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.mobile-menu-overlay.open {
+  display: block;
+  opacity: 1;
+}
+
+/* Mobile Menu Sidebar */
+.mobile-menu {
+  display: none;
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 80%;
+  max-width: 320px;
+  background: white;
+  box-shadow: -2px 0 8px rgba(0, 0, 0, 0.1);
+  z-index: 1000;
+  overflow-y: auto;
+  transform: translateX(100%);
+  transition: transform 0.3s ease-out;
+}
+
+.mobile-menu.open {
+  display: block;
+  transform: translateX(0);
+}
+
+@keyframes slideIn {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+/* Mobile Menu Header */
+.mobile-menu-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 1rem;
+  border-bottom: 1px solid #e5e7eb;
+  background: #f9fafb;
+}
+
+/* Mobile Menu Content */
+.mobile-menu-content {
+  padding: 1rem;
+}
+
+.mobile-menu-section {
+  margin-bottom: 1.5rem;
+}
+
+.mobile-menu-section-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: #6b7280;
+  margin-bottom: 0.5rem;
+  letter-spacing: 0.5px;
+}
+
+.mobile-menu-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.mobile-menu-button {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  background: #f9fafb;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 1rem;
+  color: #374151;
+  transition: all 0.2s ease;
+  text-align: left;
+  font-weight: 500;
+}
+
+.mobile-menu-button:hover {
+  background: #e5e7eb;
+  transform: translateX(3px);
+}
+
+.mobile-menu-button:active {
+  transform: translateX(1px);
+}
+
+.mobile-menu-button svg {
+  font-size: 1.2rem;
+  flex-shrink: 0;
+}
+
+.mobile-menu-button.logout-mobile {
+  background: #fee2e2;
+  color: #dc2626;
+  margin-top: 0.5rem;
+}
+
+.mobile-menu-button.logout-mobile:hover {
+  background: #fecaca;
+}
+
+/* Hide elements on mobile */
+.mobile-only {
+  display: none;
+}
+
+/* Media Query for Mobile Devices */
+@media (max-width: 768px) {
+  /* Show hamburger menu */
+  .hamburger-button {
+    display: block;
+  }
+
+  .mobile-only {
+    display: flex;
+  }
+
+  .mobile-header {
+    display: flex;
+  }
+
+  /* Hide desktop toolbar */
+  .desktop-toolbar {
+    display: none !important;
+  }
+
+  /* Adjust editor for mobile */
+  .ProseMirror {
+    width: 95%;
+    padding: 0.5in;
+    min-height: auto;
+  }
+
+  .editor-div {
+    padding: 1rem;
+    margin: 1rem auto;
+  }
+
+  /* Adjust control group padding */
+  .control-group {
+    padding: 0.75rem 1rem;
+  }
+}
+
+/* Tablet adjustments */
+@media (max-width: 1024px) and (min-width: 769px) {
+  .ProseMirror {
+    width: 90%;
+    padding: 0.75in;
+  }
+
+  .toolbar {
+    gap: 0.5rem;
+  }
+
+  .group {
+    gap: 0.3rem;
+  }
+}
+
+/* Desktop large screens */
+@media (min-width: 1441px) {
+  .control-group {
+    padding: 0.5rem 2rem;
+  }
+}
+/* Table Resize Handle Styles - REQUIRED for resizable columns */
+.ProseMirror {
+  &.resize-cursor {
+    cursor: ew-resize;
+    cursor: col-resize;
+  }
+}
+
+.column-resize-handle {
+  background-color: #adf;
+  bottom: -2px;
+  pointer-events: none;
+  position: absolute;
+  right: -2px;
+  top: 0;
+  width: 4px;
+  z-index: 20;
+}
+
+/* Table Styles */
+table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+  margin: 1rem 0;
+  overflow: hidden;
+}
+
+td, th {
+  min-width: 1em;
+  border: 2px solid #ced4da;
+  padding: 0.5rem;
+  vertical-align: top;
+  box-sizing: border-box;
+  position: relative;
+}
+
+
+
+th {
+  font-weight: bold;
+  text-align: left;
+  background-color: #f1f3f5;
+}
+
+.selectedCell:after {
+  z-index: 2;
+  position: absolute;
+  content: "";
+  left: 0; 
+  right: 0; 
+  top: 0; 
+  bottom: 0;
+  background: rgba(200, 200, 255, 0.4);
+  pointer-events: none;
+}
+
+/* Make sure colgroup is styled properly */
+colgroup {
+  display: table-column-group;
+}
+
+col {
+  display: table-column;
+}
+
+/* --- Enhanced CoDraft Editor Shell, Inline Title, Sync Pill, Modals & Dark Mode --- */
+.editor-shell {
+  min-height: 100vh;
+  background: #f5f6f8;
+  transition: background 0.2s ease;
+}
+
+.inline-doc-title {
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: #1a1a1a;
+  padding: 0.35rem 0.6rem;
+  border-radius: 6px;
+  max-width: 210px;
+  min-width: 120px;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.inline-doc-title:hover:not(:disabled) {
+  border-color: #e5e7eb;
+  background: #f9fafb;
+}
+
+.inline-doc-title:focus {
+  outline: none;
+  border-color: #0f766e;
+  background: #fff;
+}
+
+.sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 0.28rem 0.65rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.sync-pill.synced {
+  background: #ecfdf5;
+  color: #059669;
+  border: 1px solid #a7f3d0;
+}
+
+.sync-pill.syncing {
+  background: #fffbeb;
+  color: #d97706;
+  border: 1px solid #fde68a;
+}
+
+.sync-pill.offline {
+  background: #fef2f2;
+  color: #dc2626;
+  border: 1px solid #fecaca;
+}
+
+.editor-statusbar {
+  position: fixed;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(8px);
+  border: 1px solid #e5e7eb;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+  padding: 0.4rem 1rem;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.8rem;
+  color: #4b5563;
+  z-index: 40;
+}
+
+.inline-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1200;
+}
+
+.inline-modal {
+  background: #fff;
+  border-radius: 16px;
+  padding: 1.5rem;
+  width: 90%;
+  max-width: 420px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+}
+
+.inline-modal h3 {
+  margin: 0 0 0.75rem;
+  font-size: 1.15rem;
+  color: #111827;
+}
+
+.inline-modal-desc {
+  margin: 0 0 1.25rem;
+  font-size: 0.9rem;
+  color: #4b5563;
+  line-height: 1.5;
+}
+
+.inline-modal input {
+  width: 100%;
+  padding: 0.75rem 0.9rem;
+  border: 1.5px solid #e5e7eb;
+  border-radius: 10px;
+  font-size: 0.95rem;
+  margin-bottom: 1rem;
+  box-sizing: border-box;
+}
+
+.inline-modal input:focus {
+  outline: none;
+  border-color: #0f766e;
+}
+
+.inline-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.65rem;
+}
+
+.inline-modal-actions .btn-cancel {
+  padding: 0.6rem 1.1rem;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+  color: #374151;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.inline-modal-actions .btn-confirm {
+  padding: 0.6rem 1.2rem;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #0f766e 0%, #059669 100%);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Dark Theme */
+.editor-shell.dark {
+  background: #0f172a;
+}
+
+.editor-shell.dark .control-group {
+  background: #1e293b;
+  border-bottom-color: #334155;
+}
+
+.editor-shell.dark .toolbar button {
+  background: #1e293b;
+  color: #e2e8f0;
+}
+
+.editor-shell.dark .toolbar button:hover {
+  background: #334155;
+  color: #fff;
+}
+
+.editor-shell.dark .inline-doc-title {
+  color: #f8fafc;
+}
+
+.editor-shell.dark .inline-doc-title:hover:not(:disabled),
+.editor-shell.dark .inline-doc-title:focus {
+  background: #0f172a;
+  border-color: #475569;
+}
+
+.editor-shell.dark .ProseMirror {
+  background: #1e293b;
+  color: #f1f5f9;
+  border-color: #334155;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+}
+
+.editor-shell.dark .editor-statusbar {
+  background: rgba(30, 41, 59, 0.94);
+  border-color: #334155;
+  color: #cbd5e1;
+}
+
+.editor-shell.dark .notif-trigger-toolbar,
+.editor-shell.dark .notif-dropdown {
+  background: #1e293b;
+  border-color: #334155;
+  color: #f8fafc;
+}
+
+.editor-shell.dark .notif-dropdown-header h4,
+.editor-shell.dark .notif-item-text {
+  color: #e2e8f0;
+}
+
+.editor-shell.dark .notif-item.unread {
+  background: rgba(15, 118, 110, 0.12);
+}
+
+.editor-shell.dark .notif-item:hover {
+  background: #334155;
+}
+
+/* Floating Bubble Menu & Slash Command Palette */
+.floating-bubble-menu {
+  position: fixed;
+  transform: translateX(-50%);
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 0.3rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.25);
+  z-index: 900;
+}
+
+.floating-bubble-menu button {
+  background: transparent;
+  border: none;
+  color: #e2e8f0;
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.05rem;
+  cursor: pointer;
+}
+
+.floating-bubble-menu button:hover {
+  background: #1e293b;
+}
+
+.floating-bubble-menu button.active {
+  background: linear-gradient(135deg, #0f766e 0%, #059669 100%);
+  color: #fff;
+}
+
+.slash-menu-popover {
+  position: fixed;
+  width: 240px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 0.4rem;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+  z-index: 950;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.slash-menu-header {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #64748b;
+  padding: 0.3rem 0.6rem;
+}
+
+.slash-menu-item {
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 0.5rem 0.65rem;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.slash-menu-item:hover,
+.slash-menu-item.active {
+  background: #ecfdf5;
+}
+
+.slash-item-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.slash-item-desc {
+  font-size: 0.75rem;
+  color: #64748b;
+}
+
+.editor-shell.dark .slash-menu-popover {
+  background: #1e293b;
+  border-color: #334155;
+}
+
+.editor-shell.dark .slash-item-title {
+  color: #f8fafc;
+}
+
+.editor-shell.dark .slash-menu-item:hover,
+.editor-shell.dark .slash-menu-item.active {
+  background: #334155;
+}
+
+.toolbar-right-group {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.view-only-badge {
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.25rem 0.6rem;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #0f766e;
+  border: 1px solid #a7f3d0;
+}
+
+.editor-font-select {
+  padding: 0.35rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+}
+
+.mobile-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.toolbar button:focus-visible,
+.inline-doc-title:focus-visible,
+.editor-font-select:focus-visible,
+.slash-menu-item:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+
+/* Phase 6: Task Lists & Hyperlinks */
+.ProseMirror ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0.25rem;
+}
+
+.ProseMirror ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+
+.ProseMirror ul[data-type="taskList"] li > label {
+  margin-top: 0.2rem;
+  user-select: none;
+}
+
+.ProseMirror ul[data-type="taskList"] li > div {
+  flex: 1;
+}
+
+.ProseMirror a {
+  color: #0f766e;
+  text-decoration: underline;
+  cursor: pointer;
+}

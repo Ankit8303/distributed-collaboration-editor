@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Environment variables & secrets (keep .env.example templates)
+.env
+.env.*
+!.env.example
+
+# Build & production outputs
+build/
+dist/
+syncraft/build/
+server/dist/
+*.tsbuildinfo
+
+# Testing & caches
+coverage/
+.eslintcache
+.stylelintcache
+.npm
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Deployment artifacts
+.vercel/
