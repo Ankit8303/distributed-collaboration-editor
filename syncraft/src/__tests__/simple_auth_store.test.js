@@ -1,5 +1,18 @@
+import React from "react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { simpleAuth } from "../components/simple_auth";
 import { localDb } from "../components/local_db";
+import { supabase } from "../components/supabase_client";
+import Documents from "../components/documents";
+
+jest.mock(
+  "react-router-dom",
+  () => ({
+    useNavigate: () => jest.fn(),
+    useSearchParams: () => [new URLSearchParams(), jest.fn()],
+  }),
+  { virtual: true }
+);
 
 describe("Simple Auth & Local DB end-to-end (no Supabase signup)", () => {
   beforeEach(() => {
@@ -71,5 +84,18 @@ describe("Simple Auth & Local DB end-to-end (no Supabase signup)", () => {
 
     expect(missingCollab.data).toBeNull();
     expect(missingCollab.error.code).toBe("PGRST116");
+  });
+
+  test("Documents dashboard renders cleanly with unmocked local supabase client (including channel)", async () => {
+    const ch = supabase.channel("test-ch").on("postgres_changes", {}, () => {}).subscribe();
+    expect(ch).toBeTruthy();
+    await supabase.removeChannel(ch);
+
+    render(<Documents />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/welcome back/i)).toBeTruthy();
+      expect(screen.getByText(/your documents/i)).toBeTruthy();
+    });
   });
 });

@@ -250,7 +250,14 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
       setIsInitialLoad(false)
     }
 
+    // Fallback so the editor still opens locally if the WebSocket server is offline
+    const syncFallbackTimer = setTimeout(() => {
+      setProviderSynced(true)
+      setIsInitialLoad(false)
+    }, 1500)
+
     return () => {
+      clearTimeout(syncFallbackTimer)
       provider.off('synced', handleSync)
     }
   }, [provider, isInitialLoad])
@@ -1326,8 +1333,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
   }
 
   const handleLogout = async () => {
-    await supabase.auth.signOut()
-
+    navigate('/')
   }
 
   // ✅ Show full loader only on true initial load

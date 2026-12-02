@@ -6,4 +6,6 @@ export const supabase = {
   from: localDb.from,
   rpc: localDb.rpc,
   storage: localDb.storage,
+  channel: localDb.channel,
+  removeChannel: localDb.removeChannel,
 };

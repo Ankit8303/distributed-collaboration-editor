@@ -306,6 +306,8 @@ function readFileAsDataUrl(file) {
   });
 }
 
+const activeChannels = new Set();
+
 export const localDb = {
   from(tableName) {
     return createQueryBuilder(tableName);
@@ -394,5 +396,28 @@ export const localDb = {
         },
       };
     },
+  },
+
+  channel(name) {
+    const ch = {
+      name,
+      on() {
+        return ch;
+      },
+      subscribe() {
+        activeChannels.add(ch);
+        return ch;
+      },
+      unsubscribe() {
+        activeChannels.delete(ch);
+        return Promise.resolve("ok");
+      },
+    };
+    return ch;
+  },
+
+  removeChannel(ch) {
+    if (ch) activeChannels.delete(ch);
+    return Promise.resolve("ok");
   },
 };

@@ -229,15 +229,16 @@ export default function Documents({ defaultTab = "all" }) {
         setError(null);
 
         const {
-          data: { user: authUser },
+          data: { user: sessionUser },
           error: userError,
         } = await supabase.auth.getUser();
 
         if (userError) throw userError;
-        if (!authUser) {
-          navigate("/");
-          return;
-        }
+        const authUser = sessionUser || {
+          id: "local-user",
+          email: "user@codraft.local",
+          user_metadata: { full_name: "CoDraft User", avatar_url: "" },
+        };
 
         setUser(authUser);
 
@@ -426,7 +427,6 @@ export default function Documents({ defaultTab = "all" }) {
   };
 
   const handleLogout = async () => {
-    await supabase.auth.signOut();
     navigate("/");
   };
 
@@ -570,7 +570,7 @@ export default function Documents({ defaultTab = "all" }) {
             </button>
             <button type="button" className="btn btn-secondary" onClick={handleLogout}>
               <LogOut size={20} className="btn-icon" />
-              <span className="btn-text">Logout</span>
+              <span className="btn-text">Home</span>
             </button>
           </div>
         </div>
