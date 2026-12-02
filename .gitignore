@@ -13,6 +13,7 @@ build/
 dist/
 syncraft/build/
 server/dist/
+server/data/
 *.tsbuildinfo
 
 # Testing & caches

@@ -1,0 +1,398 @@
+const DB_STORAGE_KEY = "codraft-local-db-v1";
+const STORAGE_BUCKETS_KEY = "codraft-local-storage-v1";
+const USERS_STORAGE_KEY = "codraft-simple-users";
+
+function generateId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `row-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+function readStore(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStore(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadDb() {
+  return readStore(DB_STORAGE_KEY, {});
+}
+
+function saveDb(db) {
+  writeStore(DB_STORAGE_KEY, db);
+}
+
+function getTable(db, tableName) {
+  return Array.isArray(db[tableName]) ? db[tableName] : [];
+}
+
+function parseInFilterList(rawValue) {
+  const inner = String(rawValue || "").trim().replace(/^\(/, "").replace(/\)$/, "");
+  if (!inner) return [];
+  return inner
+    .split(",")
+    .map((item) => item.trim().replace(/^["']|["']$/g, ""))
+    .filter(Boolean);
+}
+
+function matchesFilter(row, filter) {
+  const value = row?.[filter.column];
+  switch (filter.type) {
+    case "eq":
+      return value === filter.value;
+    case "neq":
+      return value !== filter.value;
+    case "in":
+      return Array.isArray(filter.value) && filter.value.includes(value);
+    case "is":
+      return filter.value === null ? value === null || value === undefined : value === filter.value;
+    case "not":
+      if (filter.op === "is" && filter.value === null) {
+        return value !== null && value !== undefined;
+      }
+      return value !== filter.value;
+    case "ilike": {
+      const pattern = String(filter.value || "")
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/%/g, ".*");
+      return new RegExp(`^${pattern}$`, "i").test(String(value || ""));
+    }
+    default:
+      return true;
+  }
+}
+
+function applyModifiers(rows, state) {
+  let result = rows.filter((row) => state.filters.every((f) => matchesFilter(row, f)));
+
+  if (state.orderBy) {
+    const { column, ascending } = state.orderBy;
+    result = [...result].sort((a, b) => {
+      const av = a?.[column];
+      const bv = b?.[column];
+      if (av === bv) return 0;
+      if (av === null || av === undefined) return 1;
+      if (bv === null || bv === undefined) return -1;
+      const cmp = av < bv ? -1 : 1;
+      return ascending ? cmp : -cmp;
+    });
+  }
+
+  if (typeof state.limitCount === "number") {
+    result = result.slice(0, state.limitCount);
+  }
+
+  return result;
+}
+
+function createQueryBuilder(tableName) {
+  const state = {
+    action: "select",
+    payload: null,
+    upsertConflict: null,
+    filters: [],
+    orderBy: null,
+    limitCount: null,
+    expectSingle: null,
+  };
+
+  function execute() {
+    const db = loadDb();
+    const rows = getTable(db, tableName);
+    const nowIso = new Date().toISOString();
+
+    if (state.action === "insert") {
+      const items = (Array.isArray(state.payload) ? state.payload : [state.payload]).map((item) => ({
+        id: item.id || generateId(),
+        created_at: item.created_at || nowIso,
+        updated_at: item.updated_at || nowIso,
+        ...item,
+      }));
+      db[tableName] = [...rows, ...items];
+      saveDb(db);
+      return formatResult(items);
+    }
+
+    if (state.action === "upsert") {
+      const items = Array.isArray(state.payload) ? state.payload : [state.payload];
+      const conflictCols = String(state.upsertConflict || "id")
+        .split(",")
+        .map((c) => c.trim())
+        .filter(Boolean);
+      const nextRows = [...rows];
+      const resultItems = [];
+
+      for (const rawItem of items) {
+        const idx = nextRows.findIndex((existing) =>
+          conflictCols.every((col) => existing?.[col] === rawItem?.[col])
+        );
+        if (idx !== -1) {
+          const updated = {
+            ...nextRows[idx],
+            ...rawItem,
+            updated_at: rawItem.updated_at || nowIso,
+          };
+          nextRows[idx] = updated;
+          resultItems.push(updated);
+        } else {
+          const created = {
+            id: rawItem.id || generateId(),
+            created_at: rawItem.created_at || nowIso,
+            updated_at: rawItem.updated_at || nowIso,
+            ...rawItem,
+          };
+          nextRows.push(created);
+          resultItems.push(created);
+        }
+      }
+
+      db[tableName] = nextRows;
+      saveDb(db);
+      return formatResult(resultItems);
+    }
+
+    if (state.action === "update") {
+      const updatedRows = [];
+      const nextRows = rows.map((row) => {
+        if (state.filters.every((f) => matchesFilter(row, f))) {
+          const updated = { ...row, ...state.payload, updated_at: nowIso };
+          updatedRows.push(updated);
+          return updated;
+        }
+        return row;
+      });
+      db[tableName] = nextRows;
+      saveDb(db);
+      return formatResult(updatedRows);
+    }
+
+    if (state.action === "delete") {
+      const deletedRows = [];
+      const remaining = rows.filter((row) => {
+        const match = state.filters.every((f) => matchesFilter(row, f));
+        if (match) deletedRows.push(row);
+        return !match;
+      });
+      db[tableName] = remaining;
+      saveDb(db);
+      return formatResult(deletedRows);
+    }
+
+    const selected = applyModifiers(rows, state);
+    return formatResult(selected);
+  }
+
+  function formatResult(rows) {
+    if (state.expectSingle === "single") {
+      if (!rows.length) {
+        return {
+          data: null,
+          error: { code: "PGRST116", message: "The result contains 0 rows" },
+        };
+      }
+      return { data: rows[0], error: null };
+    }
+    if (state.expectSingle === "maybeSingle") {
+      return { data: rows[0] || null, error: null };
+    }
+    return { data: rows, error: null };
+  }
+
+  const builder = {
+    select() {
+      return builder;
+    },
+    insert(payload) {
+      state.action = "insert";
+      state.payload = payload;
+      return builder;
+    },
+    update(payload) {
+      state.action = "update";
+      state.payload = payload;
+      return builder;
+    },
+    upsert(payload, options = {}) {
+      state.action = "upsert";
+      state.payload = payload;
+      state.upsertConflict = options?.onConflict || "id";
+      return builder;
+    },
+    delete() {
+      state.action = "delete";
+      return builder;
+    },
+    eq(column, value) {
+      state.filters.push({ type: "eq", column, value });
+      return builder;
+    },
+    neq(column, value) {
+      state.filters.push({ type: "neq", column, value });
+      return builder;
+    },
+    in(column, value) {
+      state.filters.push({ type: "in", column, value: Array.isArray(value) ? value : [] });
+      return builder;
+    },
+    is(column, value) {
+      state.filters.push({ type: "is", column, value });
+      return builder;
+    },
+    not(column, op, value) {
+      state.filters.push({ type: "not", column, op, value });
+      return builder;
+    },
+    ilike(column, value) {
+      state.filters.push({ type: "ilike", column, value });
+      return builder;
+    },
+    filter(column, op, value) {
+      if (op === "in") {
+        state.filters.push({ type: "in", column, value: parseInFilterList(value) });
+      } else if (op === "eq") {
+        state.filters.push({ type: "eq", column, value });
+      }
+      return builder;
+    },
+    order(column, { ascending = true } = {}) {
+      state.orderBy = { column, ascending };
+      return builder;
+    },
+    limit(count) {
+      state.limitCount = count;
+      return builder;
+    },
+    single() {
+      state.expectSingle = "single";
+      return Promise.resolve().then(execute);
+    },
+    maybeSingle() {
+      state.expectSingle = "maybeSingle";
+      return Promise.resolve().then(execute);
+    },
+    then(resolve, reject) {
+      return Promise.resolve().then(execute).then(resolve, reject);
+    },
+    catch(reject) {
+      return Promise.resolve().then(execute).catch(reject);
+    },
+  };
+
+  return builder;
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    if (typeof FileReader === "undefined") {
+      resolve("");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Failed to read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+export const localDb = {
+  from(tableName) {
+    return createQueryBuilder(tableName);
+  },
+
+  async rpc(fnName, params = {}) {
+    const db = loadDb();
+    if (fnName === "get_user_by_email") {
+      const target = String(params.user_email || params.email || "").trim().toLowerCase();
+      const profiles = getTable(db, "profiles");
+      const localUsers = readStore(USERS_STORAGE_KEY, []);
+      const match =
+        profiles.find((p) => String(p.email || "").toLowerCase() === target) ||
+        localUsers.find((u) => String(u.email || "").toLowerCase() === target);
+      if (!match) return { data: [], error: null };
+      return {
+        data: [
+          {
+            id: match.id,
+            email: match.email,
+            full_name: match.full_name || "",
+            avatar_url: match.avatar_url || "",
+          },
+        ],
+        error: null,
+      };
+    }
+
+    if (fnName === "get_document_collaborators") {
+      const docId = params.p_document_id || params.doc_id || params.document_id;
+      const collabs = getTable(db, "collaborators").filter((c) => c.document_id === docId);
+      const profiles = getTable(db, "profiles");
+      const rows = collabs.map((c) => {
+        const profile = profiles.find((p) => p.id === c.user_id);
+        return {
+          ...c,
+          email: profile?.email || c.email || "",
+          full_name: profile?.full_name || "",
+          avatar_url: profile?.avatar_url || "",
+        };
+      });
+      return { data: rows, error: null };
+    }
+
+    if (fnName === "accept_document_invitation") {
+      const token = params.p_token || params.token;
+      const userId = params.p_user_id || params.user_id;
+      const invites = getTable(db, "invitations");
+      const invite = invites.find((i) => i.token === token && !i.revoked_at);
+      if (!invite) {
+        return { data: null, error: { message: "Invitation not found or expired." } };
+      }
+      const collabs = getTable(db, "collaborators");
+      if (!collabs.some((c) => c.document_id === invite.document_id && c.user_id === userId)) {
+        collabs.push({
+          id: generateId(),
+          document_id: invite.document_id,
+          user_id: userId,
+          role: invite.role || "editor",
+          created_at: new Date().toISOString(),
+        });
+        db.collaborators = collabs;
+        saveDb(db);
+      }
+      return { data: { document_id: invite.document_id, role: invite.role || "editor" }, error: null };
+    }
+
+    return { data: null, error: null };
+  },
+
+  storage: {
+    from(bucket) {
+      return {
+        async upload(filePath, file) {
+          const store = readStore(STORAGE_BUCKETS_KEY, {});
+          const key = `${bucket}:${filePath}`;
+          if (file && typeof Blob !== "undefined" && file instanceof Blob) {
+            store[key] = await readFileAsDataUrl(file);
+            writeStore(STORAGE_BUCKETS_KEY, store);
+          }
+          return { data: { path: filePath }, error: null };
+        },
+        getPublicUrl(filePath) {
+          const store = readStore(STORAGE_BUCKETS_KEY, {});
+          return { data: { publicUrl: store[`${bucket}:${filePath}`] || "" } };
+        },
+      };
+    },
+  },
+};

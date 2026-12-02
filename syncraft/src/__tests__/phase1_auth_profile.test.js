@@ -193,11 +193,11 @@ describe("Phase 1 — Authentication & User Profile (F01, F04, F05, F06, F08)", 
     });
   });
 
-  test("F01b: Signup without session requires email confirmation and supports resend", async () => {
+  test("F01b: Signup signs user in immediately and navigates to workspace", async () => {
     mockSignUp.mockResolvedValueOnce({
       data: {
-        user: { id: "u-2", email: "newuser@example.com", identities: [{ id: "id-1" }] },
-        session: null,
+        user: { id: "u-2", email: "newuser@example.com" },
+        session: { access_token: "local.tok", user: { id: "u-2" } },
       },
       error: null,
     });
@@ -215,87 +215,48 @@ describe("Phase 1 — Authentication & User Profile (F01, F04, F05, F06, F08)", 
     fireEvent.submit(container.querySelector("form"));
 
     await waitFor(() => {
-      expect(
-        screen.getByText(/check your email inbox.*confirm your account/i)
-      ).toBeTruthy();
-    });
-
-    expect(mockUpsert).not.toHaveBeenCalled();
-    expect(mockNavigate).not.toHaveBeenCalled();
-
-    const resendButton = screen.getByRole("button", { name: /resend confirmation email/i });
-    fireEvent.click(resendButton);
-
-    await waitFor(() => {
-      expect(mockResend).toHaveBeenCalledWith(
+      expect(mockSignUp).toHaveBeenCalledWith(
         expect.objectContaining({
-          type: "signup",
           email: "newuser@example.com",
+          password: "strongpass1",
         })
       );
+      expect(mockNavigate).toHaveBeenCalledWith("/my-documents/u-2");
     });
   });
 
-  test("F01c: Signup with already registered email (empty identities) shows existing account error", async () => {
-    mockSignUp.mockResolvedValueOnce({
-      data: {
-        user: { id: "u-existing", email: "alice@example.com", identities: [] },
-        session: null,
-      },
-      error: null,
-    });
-
-    const { container } = render(<Auth />);
-    fireEvent.change(container.querySelector("#auth-fullname"), {
-      target: { value: "Alice Tester" },
-    });
-    fireEvent.change(container.querySelector("#auth-email"), {
-      target: { value: "alice@example.com" },
-    });
-    fireEvent.change(container.querySelector("#auth-password"), {
-      target: { value: "strongpass1" },
-    });
-    fireEvent.submit(container.querySelector("form"));
-
-    await waitFor(() => {
-      expect(screen.getByText(/account with this email already exists/i)).toBeTruthy();
-    });
-    expect(mockNavigate).not.toHaveBeenCalled();
-  });
-
-  test("F01d: Login normalizes email, handles unconfirmed email, and navigates on valid login", async () => {
+  test("F01c: Login normalizes email, shows error on bad credentials, and navigates on valid login", async () => {
     const { container } = render(<Auth />);
 
     fireEvent.click(screen.getByRole("button", { name: /already have an account\? sign in/i }));
 
     mockSignInWithPassword.mockResolvedValueOnce({
       data: { user: null, session: null },
-      error: { code: "email_not_confirmed", message: "Email not confirmed" },
+      error: { message: "Invalid email or password." },
     });
 
     fireEvent.change(container.querySelector("#auth-email"), {
       target: { value: "  Alice@Example.com  " },
     });
     fireEvent.change(container.querySelector("#auth-password"), {
-      target: { value: "strongpass1" },
+      target: { value: "wrongpass" },
     });
     fireEvent.submit(container.querySelector("form"));
 
     await waitFor(() => {
       expect(mockSignInWithPassword).toHaveBeenCalledWith({
         email: "alice@example.com",
-        password: "strongpass1",
+        password: "wrongpass",
       });
+      expect(screen.getByText(/invalid email or password/i)).toBeTruthy();
     });
-
-    await waitFor(() => {
-      expect(screen.getByText(/not confirmed yet/i)).toBeTruthy();
-    });
-    expect(screen.getByRole("button", { name: /resend confirmation email/i })).toBeTruthy();
 
     mockSignInWithPassword.mockResolvedValueOnce({
-      data: { user: { id: "u-1" }, session: { access_token: "tok" } },
+      data: { user: { id: "u-1" }, session: { access_token: "local.tok" } },
       error: null,
+    });
+    fireEvent.change(container.querySelector("#auth-password"), {
+      target: { value: "strongpass1" },
     });
     fireEvent.submit(container.querySelector("form"));
 

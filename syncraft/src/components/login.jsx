@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import { ArrowLeft, Lock, Mail, KeyRound, User, CheckCircle, AlertCircle } from "lucide-react"
 import { supabase } from "./supabase_client"
 import { useNavigate, useSearchParams } from "react-router-dom"
@@ -8,24 +8,6 @@ function normalizeEmail(value) {
   return String(value || "").trim().toLowerCase()
 }
 
-function isUnconfirmedEmailError(error) {
-  const code = String(error?.code || "").toLowerCase()
-  const message = String(error?.message || "").toLowerCase()
-  return code === "email_not_confirmed" || message.includes("email not confirmed")
-}
-
-function isInvalidCredentialsError(error) {
-  const code = String(error?.code || "").toLowerCase()
-  const message = String(error?.message || "").toLowerCase()
-  return code === "invalid_credentials" || message.includes("invalid login credentials")
-}
-
-function isAlreadyRegisteredError(error) {
-  const code = String(error?.code || "").toLowerCase()
-  const message = String(error?.message || "").toLowerCase()
-  return code === "user_already_exists" || message.includes("already registered")
-}
-
 export default function Auth() {
   const [fullName, setFullName] = useState("")
   const [email, setEmail] = useState("")
@@ -33,28 +15,11 @@ export default function Auth() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
   const [success, setSuccess] = useState("")
-  const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState("")
   const [searchParams] = useSearchParams()
   const [mode, setMode] = useState(() =>
     searchParams.get("mode") === "signup" ? "signup" : "login"
   )
   const navigate = useNavigate()
-  const redirectTimerRef = useRef(null)
-
-  useEffect(() => {
-    const queryError = searchParams.get("error_description") || searchParams.get("error")
-    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""))
-    const hashError = hashParams.get("error_description") || hashParams.get("error")
-    const callbackError = queryError || hashError
-    if (callbackError) {
-      setError(callbackError)
-    }
-    return () => {
-      if (redirectTimerRef.current) {
-        clearTimeout(redirectTimerRef.current)
-      }
-    }
-  }, [searchParams])
 
   const getPostAuthTarget = (userId) => {
     const redirect = searchParams.get("redirect")
@@ -85,13 +50,11 @@ export default function Auth() {
     setLoading(true)
     setError("")
     setSuccess("")
-    setPendingConfirmationEmail("")
 
     const { data, error } = await supabase.auth.signUp({
       email: normalizedEmail,
       password,
       options: {
-        emailRedirectTo: `${window.location.origin}/login`,
         data: {
           full_name: trimmedName,
         },
@@ -99,15 +62,8 @@ export default function Auth() {
     })
 
     if (error) {
-      if (isAlreadyRegisteredError(error)) {
-        setError("An account with this email already exists. Please sign in or reset your password.")
-      } else {
-        setError(error.message)
-      }
-    } else if (Array.isArray(data?.user?.identities) && data.user.identities.length === 0) {
-      setError("An account with this email already exists. Please sign in or reset your password.")
-    } else if (data?.session && data?.user) {
-      // Best-effort profile seed (also backed by DB trigger when migrated)
+      setError(error.message)
+    } else if (data?.user) {
       await supabase
         .from("profiles")
         .upsert(
@@ -118,16 +74,7 @@ export default function Auth() {
         .catch(() => {})
 
       setSuccess("Account created! Redirecting to your workspace...")
-      redirectTimerRef.current = setTimeout(
-        () => navigate(getPostAuthTarget(data.user.id)),
-        1200
-      )
-    } else {
-      setPendingConfirmationEmail(normalizedEmail)
-      setMode("login")
-      setSuccess(
-        "Account created! Please check your email inbox (and spam folder) to confirm your account before signing in."
-      )
+      navigate(getPostAuthTarget(data.user.id))
     }
     setLoading(false)
   }
@@ -151,84 +98,19 @@ export default function Auth() {
     })
 
     if (error) {
-      if (isUnconfirmedEmailError(error)) {
-        setPendingConfirmationEmail(normalizedEmail)
-        setError(
-          "Your email address is not confirmed yet. Please check your inbox for the verification link, or resend it below."
-        )
-      } else if (isInvalidCredentialsError(error)) {
-        setError(
-          "Invalid email or password. If you just signed up, make sure your email is confirmed or use 'Forgot password?' to reset it."
-        )
-      } else {
-        setError(error.message)
-      }
+      setError(error.message)
     } else if (data?.user) {
-      setPendingConfirmationEmail("")
       navigate(getPostAuthTarget(data.user.id))
     }
-    setLoading(false)
-  }
-
-  // Resend signup confirmation email
-  const handleResendConfirmation = async () => {
-    const targetEmail = normalizeEmail(pendingConfirmationEmail || email)
-    if (!targetEmail) {
-      setError("Please enter your email address first.")
-      return
-    }
-
-    setLoading(true)
-    setError("")
-    setSuccess("")
-
-    const { error } = await supabase.auth.resend({
-      type: "signup",
-      email: targetEmail,
-      options: {
-        emailRedirectTo: `${window.location.origin}/login`,
-      },
-    })
-
-    if (error) {
-      setError(error.message)
-    } else {
-      setSuccess("Confirmation email sent. Please check your inbox and spam folder.")
-    }
-    setLoading(false)
-  }
-
-  // Handle password reset
-  const handleResetPassword = async () => {
-    const normalizedEmail = normalizeEmail(email)
-    if (!normalizedEmail) {
-      setError("Please enter your email to reset your password.")
-      return
-    }
-
-    setLoading(true)
-    setError("")
-    setSuccess("")
-
-    const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
-      redirectTo: `${window.location.origin}/update-password`,
-    })
-
-    if (error) {
-      setError(error.message)
-    } else {
-      setSuccess("Password reset email sent. Check your inbox.")
-    }
-
     setLoading(false)
   }
 
   return (
     <div className="auth-container">
       {/* Back Button */}
-      <button 
-        className="back-button" 
-        onClick={() => navigate('/')}
+      <button
+        className="back-button"
+        onClick={() => navigate("/")}
         aria-label="Back to home"
       >
         <ArrowLeft size={16} />
@@ -307,17 +189,6 @@ export default function Auth() {
                 required
               />
             </div>
-            
-            {mode === "login" && (
-              <button
-                type="button"
-                className="link-button"
-                onClick={handleResetPassword}
-                disabled={loading}
-              >
-                Forgot password?
-              </button>
-            )}
           </div>
 
           <div className="button-group">
@@ -329,17 +200,6 @@ export default function Auth() {
               {loading ? <span className="spinner"></span> : mode === "login" ? "Sign In" : "Sign Up"}
             </button>
 
-            {mode === "login" && pendingConfirmationEmail && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={handleResendConfirmation}
-                disabled={loading}
-              >
-                Resend confirmation email
-              </button>
-            )}
-
             <button
               type="button"
               className="btn btn-ghost"
@@ -347,7 +207,6 @@ export default function Auth() {
                 setMode(mode === "login" ? "signup" : "login")
                 setError("")
                 setSuccess("")
-                setPendingConfirmationEmail("")
               }}
               disabled={loading}
             >

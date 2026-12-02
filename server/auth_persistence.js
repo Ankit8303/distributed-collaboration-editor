@@ -1,3 +1,5 @@
+import { defaultLocalAuthStore } from "./local_auth.js";
+
 export const DEMO_DOC_IDS = new Set(["syncdraft-demo-doc", "codraft-demo-doc"]);
 const DEFAULT_FETCH_TIMEOUT_MS = 5000;
 
@@ -23,7 +25,12 @@ export async function verifyUserToken({
   supabaseUrl,
   supabaseKey,
   fetchImpl = fetch,
+  localAuthStore = defaultLocalAuthStore,
 }) {
+  if (typeof token === "string" && token.startsWith("local.")) {
+    const user = localAuthStore.verifyLocalToken(token);
+    return { skipped: false, user };
+  }
   if (!supabaseUrl || !supabaseKey) {
     return { skipped: true, user: null };
   }
@@ -50,9 +57,15 @@ export async function verifyDocumentAccess({
   supabaseUrl,
   supabaseKey,
   fetchImpl = fetch,
+  localAuthStore = defaultLocalAuthStore,
 }) {
   if (DEMO_DOC_IDS.has(documentName)) {
     return { allowed: true, readOnly: false, role: "demo", isDemo: true };
+  }
+
+  if (typeof token === "string" && token.startsWith("local.")) {
+    const user = localAuthStore.verifyLocalToken(token);
+    return { allowed: true, readOnly: false, role: "owner", user, token };
   }
 
   if (!supabaseUrl || !supabaseKey) {

@@ -6,8 +6,17 @@ import { logger } from "./logger.js";
 import { createRateLimiter } from "./rate_limiter.js";
 import { validateInvitePayload } from "./validation.js";
 import { verifyUserToken } from "./auth_persistence.js";
+import { defaultLocalAuthStore } from "./local_auth.js";
 
-const KNOWN_ROUTES = new Set(["/", "/health", "/api/send-invite"]);
+const KNOWN_ROUTES = new Set([
+  "/",
+  "/health",
+  "/api/send-invite",
+  "/api/auth/signup",
+  "/api/auth/login",
+  "/api/auth/session",
+  "/api/auth/update-user",
+]);
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -39,6 +48,7 @@ export function createHttpApp({
   getHealthStats = () => ({}),
   sendMailImpl = null,
   fetchImpl = fetch,
+  localAuthStore = defaultLocalAuthStore,
 } = {}) {
   const app = express();
   app.disable("x-powered-by");
@@ -121,6 +131,65 @@ export function createHttpApp({
       authEnabled: Boolean(supabaseUrl && supabaseKey),
       ...getHealthStats(),
     });
+  });
+
+  app.post("/api/auth/signup", (req, res) => {
+    try {
+      const { email, password, fullName } = req.body || {};
+      const result = localAuthStore.signupUser({ email, password, fullName });
+      return res.status(201).json(result);
+    } catch (err) {
+      return sendError(
+        res,
+        err.status || 400,
+        err.code || "SIGNUP_FAILED",
+        err.message || "Could not create account."
+      );
+    }
+  });
+
+  app.post("/api/auth/login", (req, res) => {
+    try {
+      const { email, password } = req.body || {};
+      const result = localAuthStore.loginUser({ email, password });
+      return res.json(result);
+    } catch (err) {
+      return sendError(
+        res,
+        err.status || 401,
+        err.code || "LOGIN_FAILED",
+        err.message || "Invalid email or password."
+      );
+    }
+  });
+
+  app.get("/api/auth/session", (req, res) => {
+    const authHeader = req.headers.authorization || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    try {
+      const user = localAuthStore.verifyLocalToken(token);
+      return res.json({ user });
+    } catch (err) {
+      return sendError(res, 401, err.code || "UNAUTHORIZED", err.message || "Unauthorized");
+    }
+  });
+
+  app.post("/api/auth/update-user", (req, res) => {
+    const authHeader = req.headers.authorization || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    try {
+      const currentUser = localAuthStore.verifyLocalToken(token);
+      const { password, data } = req.body || {};
+      const user = localAuthStore.updateUser({ userId: currentUser.id, password, data });
+      return res.json({ user });
+    } catch (err) {
+      return sendError(
+        res,
+        err.status || 401,
+        err.code || "UPDATE_FAILED",
+        err.message || "Could not update user."
+      );
+    }
   });
 
   app.post("/api/send-invite", inviteLimiter, async (req, res) => {
