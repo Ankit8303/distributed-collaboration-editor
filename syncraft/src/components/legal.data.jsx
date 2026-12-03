@@ -3,13 +3,12 @@ export const privacyContent = (
     <h2>Information We Collect</h2>
     <p>
       We collect only the minimum information required to provide collaborative
-      document editing and authentication services, such as account credentials
-      and document data created by users.
+      document editing services, such as display preferences and document data
+      created by users.
     </p>
 
     <h2>How We Use Data</h2>
     <ul>
-      <li>Account authentication and access control</li>
       <li>Real-time collaboration and document synchronization</li>
       <li>Security, abuse prevention, and system integrity</li>
     </ul>
@@ -88,7 +87,7 @@ export const cookieContent = (
 
     <h2>Cookies We Use</h2>
     <ul>
-      <li>Authentication and session cookies</li>
+      <li>Essential application preference storage</li>
       <li>Security-related cookies</li>
     </ul>
 

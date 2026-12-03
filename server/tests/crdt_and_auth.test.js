@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import * as Y from "yjs";
 import {
   verifyDocumentAccess,
@@ -73,71 +76,47 @@ test("CRDT convergence: three-peer partition heals to identical state", () => {
   assert.equal(peers[2].getText("doc").toString(), text0);
 });
 
-test("verifyDocumentAccess enforces owner, editor, viewer, public, and demo rules", async () => {
+test("verifyDocumentAccess allows open access for demo and collaborative documents without login", async () => {
   const demo = await verifyDocumentAccess({
-    token: "",
     documentName: "codraft-demo-doc",
-    supabaseUrl: "https://example.supabase.co",
-    supabaseKey: "anon",
   });
   assert.equal(demo.allowed, true);
   assert.equal(demo.readOnly, false);
+  assert.equal(demo.role, "demo");
 
-  // Missing token on private doc rejects
-  await assert.rejects(
-    verifyDocumentAccess({
-      token: "",
-      documentName: "doc-123",
-      supabaseUrl: "https://example.supabase.co",
-      supabaseKey: "anon",
-      fetchImpl: async () => new Response(JSON.stringify([{ id: "doc-123", is_public: false }]), { status: 200 }),
-    }),
-    /Unauthorized/
-  );
-
-  // Public doc without token grants read-only viewer access
-  const pub = await verifyDocumentAccess({
-    token: "",
-    documentName: "doc-pub",
-    supabaseUrl: "https://example.supabase.co",
-    supabaseKey: "anon",
-    fetchImpl: async () => new Response(JSON.stringify([{ id: "doc-pub", is_public: true }]), { status: 200 }),
+  const docAccess = await verifyDocumentAccess({
+    documentName: "doc-123",
   });
-  assert.equal(pub.allowed, true);
-  assert.equal(pub.readOnly, true);
-  assert.equal(pub.role, "public_viewer");
-
-  // Viewer collaborator gets server-enforced readOnly = true
-  const viewerFetch = async (url) => {
-    if (url.includes("/auth/v1/user")) {
-      return new Response(JSON.stringify({ id: "user-2", email: "v@example.com" }), { status: 200 });
-    }
-    if (url.includes("/rest/v1/documents")) {
-      return new Response(JSON.stringify([{ id: "doc-1", owner_id: "user-1", is_public: false }]), { status: 200 });
-    }
-    if (url.includes("/rest/v1/collaborators")) {
-      return new Response(JSON.stringify([{ role: "viewer" }]), { status: 200 });
-    }
-    return new Response("[]", { status: 200 });
-  };
-
-  const viewerAccess = await verifyDocumentAccess({
-    token: "valid-jwt",
-    documentName: "doc-1",
-    supabaseUrl: "https://example.supabase.co",
-    supabaseKey: "anon",
-    fetchImpl: viewerFetch,
-  });
-  assert.equal(viewerAccess.allowed, true);
-  assert.equal(viewerAccess.readOnly, true);
-  assert.equal(viewerAccess.role, "viewer");
+  assert.equal(docAccess.allowed, true);
+  assert.equal(docAccess.readOnly, false);
+  assert.equal(docAccess.role, "editor");
 });
 
-test("storeDocumentContent and loadDocumentContent roundtrip binary Yjs state", async () => {
+test("storeDocumentContent and loadDocumentContent roundtrip binary Yjs state via local disk and remote REST", async (t) => {
   const sourceDoc = new Y.Doc();
   sourceDoc.getText("content").insert(0, "Persisted CRDT Content");
   const update = Y.encodeStateAsUpdate(sourceDoc);
 
+  // 1. Local disk persistence without Supabase or auth tokens
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "codraft-docs-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const localSaved = await storeDocumentContent({
+    documentName: "doc-local",
+    updateUint8Array: update,
+    localDocsDir: tmpDir,
+  });
+  assert.equal(localSaved, true);
+
+  const localLoaded = await loadDocumentContent({
+    documentName: "doc-local",
+    localDocsDir: tmpDir,
+  });
+  const localTarget = new Y.Doc();
+  Y.applyUpdate(localTarget, localLoaded);
+  assert.equal(localTarget.getText("content").toString(), "Persisted CRDT Content");
+
+  // 2. Remote REST persistence without user token
   let storedPayload = null;
   const mockFetch = async (_url, opts = {}) => {
     if (opts.method === "PATCH") {
@@ -152,7 +131,6 @@ test("storeDocumentContent and loadDocumentContent roundtrip binary Yjs state", 
     updateUint8Array: update,
     supabaseUrl: "https://example.supabase.co",
     supabaseKey: "anon",
-    token: "jwt",
     fetchImpl: mockFetch,
   });
   assert.equal(saved, true);
@@ -161,7 +139,6 @@ test("storeDocumentContent and loadDocumentContent roundtrip binary Yjs state", 
     documentName: "doc-roundtrip",
     supabaseUrl: "https://example.supabase.co",
     supabaseKey: "anon",
-    token: "jwt",
     fetchImpl: mockFetch,
   });
   const targetDoc = new Y.Doc();

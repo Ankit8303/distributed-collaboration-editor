@@ -1,14 +1,12 @@
-import { Routes, Route, Navigate, useParams, useSearchParams } from "react-router-dom"
+import { Routes, Route, Navigate, useParams } from "react-router-dom"
 import { useState, useEffect } from "react"
-import { supabase } from "./components/supabase_client"
+import { getLocalUser, subscribeLocalUser } from "./components/local_user"
 import { isLocalOnlyApiUrl } from "./utils/network"
 
 import LandingPage from "./components/LandingPage"
-import Login from "./components/login"
 import Documents from "./components/documents"
 import Tiptap from "./components/editor"
 import SyncraftLoader from "./components/Loader"
-import UpdatePassword from "./components/UpdatePassword"
 import DemoEditor from "./components/demo_editor.jsx"
 import ProfilePage from "./components/ProfilePage"
 import TrashPage from "./components/TrashPage"
@@ -37,120 +35,76 @@ const wakeUpBackend = async () => {
   }
 }
 
-
-
 function App() {
-  const [session, setSession] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const [activeUser, setActiveUser] = useState(() => getLocalUser())
 
   useEffect(() => {
-    document.body.style.visibility = "visible";
-  }, []);
-
-
-  useEffect(() => {
-    const init = async () => {
-      //  Wake backend early
-      wakeUpBackend()
-
-      //  Get initial session
-      const { data: { session } } = await supabase.auth.getSession()
-      setSession(session)
-      setLoading(false)
-    }
-
-    init()
-
-    //  Listen to auth changes
-    const { data: { subscription } } =
-      supabase.auth.onAuthStateChange((_event, session) => {
-        setSession(session)
-      })
-
-    return () => subscription.unsubscribe()
+    document.body.style.visibility = "visible"
+    wakeUpBackend()
+    return subscribeLocalUser((nextUser) => {
+      setActiveUser(nextUser)
+    })
   }, [])
-
-  if (loading) return <SyncraftLoader message="Loading" />
 
   return (
     <Routes>
       {/* Public landing page */}
-      <Route
-        path="/"
-        element={
-          session
-            ? <Navigate to={`/my-documents/${session.user.id}`} replace />
-            : <LandingPage />
-        }
-      />
+      <Route path="/" element={<LandingPage />} />
 
-      {/* Login */}
-      <Route
-        path="/login"
-        element={
-          session
-            ? <PostAuthRedirect userId={session.user.id} />
-            : <Login />
-        }
-      />
-
-      {/* Documents list (protected) */}
+      {/* Documents list */}
       <Route
         path="/my-documents/:userId"
-        element={session ? <Documents /> : <Navigate to="/" replace />}
+        element={<Documents user={activeUser} />}
       />
       <Route
         path="/favorites"
-        element={session ? <Documents defaultTab="favorites" /> : <Navigate to="/login" replace />}
+        element={<Documents defaultTab="favorites" user={activeUser} />}
       />
       <Route
         path="/trash"
-        element={session ? <TrashPage user={session.user} /> : <Navigate to="/login" replace />}
+        element={<TrashPage user={activeUser} />}
       />
       <Route
         path="/workspaces"
-        element={session ? <WorkspaceDashboard user={session.user} /> : <Navigate to="/login" replace />}
+        element={<WorkspaceDashboard user={activeUser} />}
       />
       <Route
         path="/workspaces/:workspaceId"
-        element={session ? <WorkspaceDetailPage user={session.user} /> : <Navigate to="/login" replace />}
+        element={<WorkspaceDetailPage user={activeUser} />}
       />
       <Route
         path="/search"
-        element={session ? <SearchPage user={session.user} /> : <Navigate to="/login" replace />}
+        element={<SearchPage user={activeUser} />}
       />
       <Route
         path="/notifications"
-        element={session ? <NotificationsPage user={session.user} /> : <Navigate to="/login" replace />}
+        element={<NotificationsPage user={activeUser} />}
       />
 
-      {/* Editor (protected) */}
+      {/* Editor */}
       <Route
         path="/documents/:userId/:docId"
-        element={<ProtectedEditor session={session} />}
+        element={<EditorWrapper user={activeUser} />}
       />
 
       {/* Direct shareable collaboration link */}
       <Route
         path="/collab/:docId"
-        element={<ProtectedEditor session={session} />}
+        element={<EditorWrapper user={activeUser} />}
       />
       <Route
         path="/invite/:token"
-        element={<ProtectedInviteAccept session={session} />}
+        element={<InviteAcceptPage user={activeUser} />}
       />
 
-      {/* Update password */}
-      <Route path="/update-password" element={<UpdatePassword />} />
-
-      {/* User profile & security settings */}
+      {/* User profile & preferences */}
       <Route
         path="/profile"
-        element={session ? <ProfilePage user={session.user} /> : <Navigate to="/login" replace />}
+        element={<ProfilePage user={activeUser} />}
       />
       <Route
         path="/settings"
-        element={session ? <ProfilePage user={session.user} /> : <Navigate to="/login" replace />}
+        element={<ProfilePage user={activeUser} />}
       />
 
       <Route path="/demo" element={<DemoEditor />} />
@@ -159,80 +113,9 @@ function App() {
       <Route path="/terms" element={<TermsOfService />} />
       <Route path="/cookies" element={<CookiePolicy />} />
 
-
       {/* Catch-all */}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
-  )
-}
-
-/* ─────────────────────────────────────────────
-   Editor Wrapper & Auth Redirect Helpers
-───────────────────────────────────────────── */
-function getSafeRedirect(redirectParam) {
-  if (!redirectParam || !redirectParam.startsWith("/") || redirectParam.startsWith("//")) {
-    return null
-  }
-  return redirectParam
-}
-
-function PostAuthRedirect({ userId }) {
-  const [searchParams] = useSearchParams()
-  const safeRedirect = getSafeRedirect(searchParams.get("redirect"))
-  return <Navigate to={safeRedirect || `/my-documents/${userId}`} replace />
-}
-
-function ProtectedInviteAccept({ session }) {
-  const { token } = useParams()
-  if (!session) {
-    const target = encodeURIComponent(`/invite/${token}`)
-    return <Navigate to={`/login?redirect=${target}`} replace />
-  }
-  return <InviteAcceptPage user={session.user} />
-}
-
-function ProtectedEditor({ session }) {
-  const { docId } = useParams()
-  const [publicChecked, setPublicChecked] = useState(false)
-  const [isPublicDoc, setIsPublicDoc] = useState(false)
-
-  useEffect(() => {
-    if (session || !docId) return
-    let active = true
-    const checkPublic = async () => {
-      const { data } = await supabase
-        .from("documents")
-        .select("*")
-        .eq("id", docId)
-        .maybeSingle()
-      if (active) {
-        setIsPublicDoc(Boolean(data?.is_public))
-        setPublicChecked(true)
-      }
-    }
-    checkPublic()
-    return () => {
-      active = false
-    }
-  }, [session, docId])
-
-  if (session) {
-    return <EditorWrapper user={session.user} />
-  }
-
-  if (!publicChecked) {
-    return <SyncraftLoader message="Checking document access" />
-  }
-
-  if (isPublicDoc) {
-    return <Tiptap docId={docId} user={{ id: "public-guest", email: "Guest Viewer" }} isPublicGuest />
-  }
-
-  return (
-    <Navigate
-      to={`/login?redirect=${encodeURIComponent(`/collab/${docId}`)}`}
-      replace
-    />
   )
 }
 

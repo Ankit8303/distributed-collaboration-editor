@@ -66,7 +66,7 @@ async function invokeApp(app, { method = "GET", path = "/", headers = {}, body =
 }
 
 test("Security headers and correlation ID are attached to responses", async () => {
-  const app = createHttpApp({ supabaseUrl: "", supabaseKey: "" });
+  const app = createHttpApp();
   const res = await invokeApp(app, {
     path: "/health",
     headers: { "X-Request-Id": "req-trace-123" },
@@ -79,36 +79,21 @@ test("Security headers and correlation ID are attached to responses", async () =
   assert.equal(res.json().ok, true);
 });
 
-test("POST /api/send-invite enforces auth, schema validation, and phishing URL allowlist", async () => {
+test("POST /api/send-invite enforces schema validation, HTML escaping, and phishing URL allowlist", async () => {
   let deliveredMail = null;
   const app = createHttpApp({
     allowedOrigins: ["http://localhost:3000"],
-    supabaseUrl: "https://example.supabase.co",
-    supabaseKey: "anon",
-    fetchImpl: async () =>
-      new Response(JSON.stringify({ id: "user-1", email: "owner@example.com" }), { status: 200 }),
     sendMailImpl: async (msg) => {
       deliveredMail = msg;
     },
   });
 
-  // 1. Missing bearer token -> 401
-  const unauth = await invokeApp(app, {
-    method: "POST",
-    path: "/api/send-invite",
-    headers: { "Content-Type": "application/json" },
-    body: {},
-  });
-  assert.equal(unauth.status, 401);
-  assert.equal(unauth.json().error.code, "UNAUTHORIZED");
-
-  // 2. Invalid email + phishing origin -> 422
+  // 1. Invalid email + phishing origin -> 422
   const invalid = await invokeApp(app, {
     method: "POST",
     path: "/api/send-invite",
     headers: {
       "Content-Type": "application/json",
-      Authorization: "Bearer valid-jwt",
     },
     body: {
       toEmail: "not-an-email",
@@ -123,13 +108,12 @@ test("POST /api/send-invite enforces auth, schema validation, and phishing URL a
   assert.ok(invalidBody.error.details.role);
   assert.ok(invalidBody.error.details.collabUrl);
 
-  // 3. Valid request escapes HTML and delivers
+  // 2. Valid request escapes HTML and delivers without auth token
   const ok = await invokeApp(app, {
     method: "POST",
     path: "/api/send-invite",
     headers: {
       "Content-Type": "application/json",
-      Authorization: "Bearer valid-jwt",
     },
     body: {
       toEmail: "teammate@example.com",
@@ -145,11 +129,8 @@ test("POST /api/send-invite enforces auth, schema validation, and phishing URL a
   assert.ok(deliveredMail.html.includes("&lt;script&gt;"));
 });
 
-test("POST /api/send-invite returns 400 on malformed JSON and /metrics is not exposed", async () => {
-  const app = createHttpApp({
-    supabaseUrl: "",
-    supabaseKey: "",
-  });
+test("POST /api/send-invite returns 400 on malformed JSON and /metrics & /api/auth/* are not exposed", async () => {
+  const app = createHttpApp();
 
   const badJson = await invokeApp(app, {
     method: "POST",
@@ -162,6 +143,9 @@ test("POST /api/send-invite returns 400 on malformed JSON and /metrics is not ex
 
   const metricsRes = await invokeApp(app, { path: "/metrics" });
   assert.equal(metricsRes.status, 404);
+
+  const loginRes = await invokeApp(app, { method: "POST", path: "/api/auth/login", body: {} });
+  assert.equal(loginRes.status, 404);
 });
 
 test("Rate limiter blocks requests past limit with 429 and Retry-After", async () => {

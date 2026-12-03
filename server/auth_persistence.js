@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultLocalAuthStore } from "./local_auth.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_LOCAL_DOCS_DIR = path.join(__dirname, "data", "docs");
@@ -14,10 +13,10 @@ function getLocalDocPath(documentName, docsDir = DEFAULT_LOCAL_DOCS_DIR) {
   return path.join(docsDir, `${safeName}.bin`);
 }
 
-function buildSupabaseHeaders(supabaseKey, bearerToken) {
+function buildSupabaseHeaders(supabaseKey) {
   return {
     apikey: supabaseKey,
-    Authorization: `Bearer ${bearerToken || supabaseKey}`,
+    Authorization: `Bearer ${supabaseKey}`,
     "Content-Type": "application/json",
   };
 }
@@ -31,123 +30,17 @@ function fetchWithTimeout(fetchImpl, url, options = {}, timeoutMs = DEFAULT_FETC
   return fetchImpl(url, { ...options, ...(signal ? { signal } : {}) });
 }
 
-export async function verifyUserToken({
-  token,
-  supabaseUrl,
-  supabaseKey,
-  fetchImpl = fetch,
-  localAuthStore = defaultLocalAuthStore,
-}) {
-  if (typeof token === "string" && token.startsWith("local.")) {
-    const user = localAuthStore.verifyLocalToken(token);
-    return { skipped: false, user };
-  }
-  if (!supabaseUrl || !supabaseKey) {
-    return { skipped: true, user: null };
-  }
-  if (!token) {
-    throw new Error("Unauthorized: authentication token required");
-  }
-
-  const userRes = await fetchWithTimeout(fetchImpl, `${supabaseUrl}/auth/v1/user`, {
-    headers: buildSupabaseHeaders(supabaseKey, token),
-  });
-  if (!userRes.ok) {
-    throw new Error("Unauthorized: invalid or expired session token");
-  }
-  const user = await userRes.json();
-  if (!user?.id) {
-    throw new Error("Unauthorized: user not found");
-  }
-  return { skipped: false, user };
-}
-
-export async function verifyDocumentAccess({
-  token,
-  documentName,
-  supabaseUrl,
-  supabaseKey,
-  fetchImpl = fetch,
-  localAuthStore = defaultLocalAuthStore,
-}) {
+export async function verifyDocumentAccess({ documentName } = {}) {
   if (DEMO_DOC_IDS.has(documentName)) {
     return { allowed: true, readOnly: false, role: "demo", isDemo: true };
   }
-
-  if (typeof token === "string" && token.startsWith("local.")) {
-    const user = localAuthStore.verifyLocalToken(token);
-    return { allowed: true, readOnly: false, role: "owner", user, token };
-  }
-
-  if (!supabaseUrl || !supabaseKey) {
-    return { allowed: true, readOnly: false, role: "unconfigured", skipped: true };
-  }
-
-  const headers = buildSupabaseHeaders(supabaseKey, token);
-
-  if (!token) {
-    const pubRes = await fetchWithTimeout(
-      fetchImpl,
-      `${supabaseUrl}/rest/v1/documents?id=eq.${encodeURIComponent(documentName)}&select=id,is_public`,
-      { headers: buildSupabaseHeaders(supabaseKey) }
-    );
-    if (pubRes.ok) {
-      const rows = await pubRes.json();
-      if (rows?.[0]?.is_public) {
-        return { allowed: true, readOnly: true, role: "public_viewer" };
-      }
-    }
-    throw new Error("Unauthorized: authentication token required");
-  }
-
-  // Run user verification and document metadata lookup in parallel to reduce connection RTT
-  const [{ user }, docRes] = await Promise.all([
-    verifyUserToken({ token, supabaseUrl, supabaseKey, fetchImpl }),
-    fetchWithTimeout(
-      fetchImpl,
-      `${supabaseUrl}/rest/v1/documents?id=eq.${encodeURIComponent(documentName)}&select=*`,
-      { headers }
-    ),
-  ]);
-
-  if (!docRes.ok) {
-    throw new Error("Forbidden: unable to verify document permissions");
-  }
-  const docs = await docRes.json();
-  const doc = docs?.[0];
-
-  if (doc?.owner_id === user.id) {
-    return { allowed: true, readOnly: false, role: "owner", user, token };
-  }
-
-  const collabRes = await fetchWithTimeout(
-    fetchImpl,
-    `${supabaseUrl}/rest/v1/collaborators?document_id=eq.${encodeURIComponent(documentName)}&user_id=eq.${encodeURIComponent(user.id)}&select=role`,
-    { headers }
-  );
-  if (collabRes.ok) {
-    const collabs = await collabRes.json();
-    const role = collabs?.[0]?.role;
-    if (role === "editor") {
-      return { allowed: true, readOnly: false, role: "editor", user, token };
-    }
-    if (role === "viewer") {
-      return { allowed: true, readOnly: true, role: "viewer", user, token };
-    }
-  }
-
-  if (doc?.is_public) {
-    return { allowed: true, readOnly: true, role: "public_viewer", user, token };
-  }
-
-  throw new Error("Forbidden: you do not have access to this document");
+  return { allowed: true, readOnly: false, role: "editor" };
 }
 
 export async function loadDocumentContent({
   documentName,
   supabaseUrl,
   supabaseKey,
-  token,
   fetchImpl = fetch,
   localDocsDir = DEFAULT_LOCAL_DOCS_DIR,
 }) {
@@ -155,7 +48,7 @@ export async function loadDocumentContent({
     return null;
   }
 
-  if (typeof token === "string" && token.startsWith("local.")) {
+  if (!supabaseUrl || !supabaseKey) {
     const filePath = getLocalDocPath(documentName, localDocsDir);
     if (!fs.existsSync(filePath)) return null;
     try {
@@ -165,14 +58,10 @@ export async function loadDocumentContent({
     }
   }
 
-  if (!supabaseUrl || !supabaseKey) {
-    return null;
-  }
-
   const res = await fetchWithTimeout(
     fetchImpl,
     `${supabaseUrl}/rest/v1/documents?id=eq.${encodeURIComponent(documentName)}&select=content`,
-    { headers: buildSupabaseHeaders(supabaseKey, token) }
+    { headers: buildSupabaseHeaders(supabaseKey) }
   );
   if (!res.ok) return null;
 
@@ -188,15 +77,14 @@ export async function storeDocumentContent({
   updateUint8Array,
   supabaseUrl,
   supabaseKey,
-  token,
   fetchImpl = fetch,
   localDocsDir = DEFAULT_LOCAL_DOCS_DIR,
 }) {
-  if (!token || DEMO_DOC_IDS.has(documentName)) {
+  if (DEMO_DOC_IDS.has(documentName)) {
     return false;
   }
 
-  if (typeof token === "string" && token.startsWith("local.")) {
+  if (!supabaseUrl || !supabaseKey) {
     try {
       fs.mkdirSync(localDocsDir, { recursive: true });
       fs.writeFileSync(getLocalDocPath(documentName, localDocsDir), Buffer.from(updateUint8Array));
@@ -206,10 +94,6 @@ export async function storeDocumentContent({
     }
   }
 
-  if (!supabaseUrl || !supabaseKey) {
-    return false;
-  }
-
   const base64 = Buffer.from(updateUint8Array).toString("base64");
   const res = await fetchWithTimeout(
     fetchImpl,
@@ -217,7 +101,7 @@ export async function storeDocumentContent({
     {
       method: "PATCH",
       headers: {
-        ...buildSupabaseHeaders(supabaseKey, token),
+        ...buildSupabaseHeaders(supabaseKey),
         Prefer: "return=minimal",
       },
       body: JSON.stringify({ content: base64 }),

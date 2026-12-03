@@ -5,18 +5,11 @@ import nodemailer from "nodemailer";
 import { logger } from "./logger.js";
 import { createRateLimiter } from "./rate_limiter.js";
 import { validateInvitePayload } from "./validation.js";
-import { verifyUserToken } from "./auth_persistence.js";
-import { defaultLocalAuthStore } from "./local_auth.js";
 
 const KNOWN_ROUTES = new Set([
   "/",
   "/health",
   "/api/send-invite",
-  "/api/auth/signup",
-  "/api/auth/login",
-  "/api/auth/session",
-  "/api/auth/update-user",
-  "/api/users/lookup",
 ]);
 
 function escapeHtml(value) {
@@ -36,8 +29,6 @@ function sendError(res, status, code, message, details) {
 
 export function createHttpApp({
   allowedOrigins = ["http://localhost:3000"],
-  supabaseUrl = process.env.SUPABASE_URL,
-  supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY,
   smtpConfig = {
     host: process.env.SMTP_HOST,
     port: process.env.SMTP_PORT,
@@ -48,8 +39,6 @@ export function createHttpApp({
   redisClient = null,
   getHealthStats = () => ({}),
   sendMailImpl = null,
-  fetchImpl = fetch,
-  localAuthStore = defaultLocalAuthStore,
 } = {}) {
   const app = express();
   app.disable("x-powered-by");
@@ -121,7 +110,6 @@ export function createHttpApp({
       service: "CoDraft Collaboration Server",
       status: "ok",
       redis: Boolean(redisClient || process.env.REDIS_URL),
-      authEnabled: Boolean(supabaseUrl && supabaseKey),
     });
   });
 
@@ -129,102 +117,11 @@ export function createHttpApp({
     res.json({
       ok: true,
       redis: Boolean(redisClient || process.env.REDIS_URL),
-      authEnabled: Boolean(supabaseUrl && supabaseKey),
       ...getHealthStats(),
     });
   });
 
-  app.post("/api/auth/signup", (req, res) => {
-    try {
-      const { email, password, fullName } = req.body || {};
-      const result = localAuthStore.signupUser({ email, password, fullName });
-      return res.status(201).json(result);
-    } catch (err) {
-      return sendError(
-        res,
-        err.status || 400,
-        err.code || "SIGNUP_FAILED",
-        err.message || "Could not create account."
-      );
-    }
-  });
-
-  app.post("/api/auth/login", (req, res) => {
-    try {
-      const { email, password } = req.body || {};
-      const result = localAuthStore.loginUser({ email, password });
-      return res.json(result);
-    } catch (err) {
-      return sendError(
-        res,
-        err.status || 401,
-        err.code || "LOGIN_FAILED",
-        err.message || "Invalid email or password."
-      );
-    }
-  });
-
-  app.get("/api/auth/session", (req, res) => {
-    const authHeader = req.headers.authorization || "";
-    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    try {
-      const user = localAuthStore.verifyLocalToken(token);
-      return res.json({ user });
-    } catch (err) {
-      return sendError(res, 401, err.code || "UNAUTHORIZED", err.message || "Unauthorized");
-    }
-  });
-
-  app.post("/api/auth/update-user", (req, res) => {
-    const authHeader = req.headers.authorization || "";
-    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    try {
-      const currentUser = localAuthStore.verifyLocalToken(token);
-      const { password, data } = req.body || {};
-      const user = localAuthStore.updateUser({ userId: currentUser.id, password, data });
-      return res.json({ user });
-    } catch (err) {
-      return sendError(
-        res,
-        err.status || 401,
-        err.code || "UPDATE_FAILED",
-        err.message || "Could not update user."
-      );
-    }
-  });
-
-  app.get("/api/users/lookup", async (req, res) => {
-    const authHeader = req.headers.authorization || "";
-    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    if (!token) {
-      return sendError(res, 401, "UNAUTHORIZED", "Authentication required.");
-    }
-    try {
-      await verifyUserToken({ token, supabaseUrl, supabaseKey, fetchImpl, localAuthStore });
-    } catch (authErr) {
-      return sendError(res, 401, "UNAUTHORIZED", authErr.message || "Unauthorized");
-    }
-    const email = String(req.query.email || "").trim().toLowerCase();
-    if (!email) {
-      return sendError(res, 400, "VALIDATION_ERROR", "Email query parameter is required.");
-    }
-    const user = localAuthStore.findUserByEmail(email);
-    return res.json({ user: user || null });
-  });
-
   app.post("/api/send-invite", inviteLimiter, async (req, res) => {
-    // Require authenticated user when Supabase auth is configured
-    if (supabaseUrl && supabaseKey) {
-      const authHeader = req.headers.authorization || "";
-      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-      try {
-        await verifyUserToken({ token, supabaseUrl, supabaseKey, fetchImpl, localAuthStore });
-      } catch (authErr) {
-        req.log.warn("invite_auth_failed", { reason: authErr.message });
-        return sendError(res, 401, "UNAUTHORIZED", "Authentication required to send invites.");
-      }
-    }
-
     const validation = validateInvitePayload(req.body, allowedOrigins);
     if (!validation.ok) {
       return sendError(

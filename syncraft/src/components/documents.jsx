@@ -1,9 +1,10 @@
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useState, useEffect, useRef } from "react";
 import { supabase } from "./supabase_client";
+import { getLocalUser } from "./local_user";
 import {
   Plus,
-  LogOut,
+  Home,
   FileText,
   Handshake,
   Search,
@@ -163,10 +164,10 @@ function DeleteModal({ document, onClose, onDelete }) {
   );
 }
 
-export default function Documents({ defaultTab = "all" }) {
+export default function Documents({ defaultTab = "all", user: propUser = null }) {
   const [docs, setDocs] = useState([]);
   const [colDocs, setColDocs] = useState([]);
-  const [user, setUser] = useState(null);
+  const [user, setUser] = useState(() => propUser || getLocalUser());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [actionError, setActionError] = useState(null);
@@ -228,18 +229,9 @@ export default function Documents({ defaultTab = "all" }) {
         setLoading(true);
         setError(null);
 
-        const {
-          data: { user: authUser },
-          error: userError,
-        } = await supabase.auth.getUser();
-
-        if (userError) throw userError;
-        if (!authUser) {
-          navigate("/");
-          return;
-        }
-
-        setUser(authUser);
+        const activeUser = propUser || getLocalUser();
+        setUser(activeUser);
+        const authUser = activeUser;
 
         const { data: docsData, error: docsError } = await supabase
           .from("documents")
@@ -321,7 +313,7 @@ export default function Documents({ defaultTab = "all" }) {
     };
 
     fetchDocs();
-  }, [navigate]);
+  }, [propUser]);
 
   const createDocumentFromTemplate = async (template) => {
     if (!user || creatingDoc) return;
@@ -425,8 +417,7 @@ export default function Documents({ defaultTab = "all" }) {
     }
   };
 
-  const handleLogout = async () => {
-    await supabase.auth.signOut();
+  const handleGoHome = () => {
     navigate("/");
   };
 
@@ -568,9 +559,9 @@ export default function Documents({ defaultTab = "all" }) {
               <Plus size={20} className="btn-icon" />
               <span className="btn-text">New Document</span>
             </button>
-            <button type="button" className="btn btn-secondary" onClick={handleLogout}>
-              <LogOut size={20} className="btn-icon" />
-              <span className="btn-text">Logout</span>
+            <button type="button" className="btn btn-secondary" onClick={handleGoHome}>
+              <Home size={20} className="btn-icon" />
+              <span className="btn-text">Home</span>
             </button>
           </div>
         </div>

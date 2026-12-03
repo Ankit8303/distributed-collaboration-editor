@@ -69,7 +69,7 @@ const DEMO_CONTENT = `
 <hr />
 
 <p>
-  <strong>Sign in to unlock the full experience:</strong><br />
+  <strong>Open the workspace to unlock the full experience:</strong><br />
   persistent documents, version history, and team collaboration.
 </p>
 
@@ -173,7 +173,7 @@ return (
   <>
     {/* Demo Banner */}
     <div className="demo-banner">
-      🚀 Demo Mode — no login, no saving, changes reset on refresh
+      🚀 Demo Mode — ephemeral sandbox, changes reset on refresh
     </div>
 
     <div className="demo-control-group">

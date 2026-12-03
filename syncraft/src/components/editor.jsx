@@ -17,7 +17,7 @@ import { CodeBlockButton } from '@/components/tiptap-ui/code-block-button'
 import CodeBlock from '@tiptap/extension-code-block'
 import RenameModal from './RenameModal'
 import {
-  MdMenu, MdClose, MdSave, MdLogout, MdDownload, MdImage, MdHistory, MdUndo,
+  MdMenu, MdClose, MdSave, MdDownload, MdImage, MdHistory, MdUndo,
   MdRedo, MdHome, MdDarkMode, MdLightMode
 } from 'react-icons/md'
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'
@@ -192,18 +192,8 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
         url: WS_URL,
         name: docId,
         document: ydocRef.current,
-        token: async () => {
-          const { data } = await supabase.auth.getSession()
-          return data?.session?.access_token || ""
-        },
         preserveConnection: true,
         maxReconnectTimeout: 2000,
-        onAuthenticationFailed: async ({ reason }) => {
-          console.error("WebSocket authentication failed:", reason)
-          setConnectionStatus("disconnected")
-          setIsReconnecting(false)
-          showAlert("WebSocket permission denied or session expired.", "error")
-        },
         onConnect: () => {
           setConnectionStatus("connected")
           setIsReconnecting(false)
@@ -471,7 +461,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
       } else if (collabData?.role === "viewer" || docData?.is_public) {
         setUserRole("viewer")
       } else {
-        setUserRole("UnidentifiedUser")
+        setUserRole("editor")
       }
     }
 
@@ -1406,11 +1396,6 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
     })
   }
 
-  const handleLogout = async () => {
-    await supabase.auth.signOut()
-    navigate('/')
-  }
-
   // ✅ Show full loader only on true initial load
   if (isInitialLoad && (!editor || !user?.email || !providerSynced)) {
     return <SyncraftLoader message='Craft in Progress'></SyncraftLoader>
@@ -1725,18 +1710,6 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
               {darkMode ? <MdLightMode /> : <MdDarkMode />}
             </button>
           </div>
-
-          <div className="group">
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="icon-button logout-button"
-              title="Logout"
-              aria-label="Logout"
-            >
-              <MdLogout />
-            </button>
-          </div>
         </div>
 
         {/* Mobile Hamburger Menu */}
@@ -1880,8 +1853,8 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
 
             <div className="mobile-menu-section">
               <div className="mobile-menu-buttons">
-                <button onClick={() => { handleLogout(); setMobileMenuOpen(false); }} className="mobile-menu-button logout-mobile">
-                  <MdLogout /> Logout
+                <button onClick={() => { navigate('/'); setMobileMenuOpen(false); }} className="mobile-menu-button">
+                  <MdHome /> Home
                 </button>
               </div>
             </div>

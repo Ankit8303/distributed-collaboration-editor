@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { supabase } from "./supabase_client";
+import { getLocalUser } from "./local_user";
 import { isLocalOnlyApiUrl } from "../utils/network";
 import { logDocumentActivity, sendUserNotification } from "../utils/activity";
 import "./InviteCollaborator.css";
@@ -119,8 +120,7 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
 
   const resolveInviterEmail = async () => {
     if (inviterEmail) return inviterEmail;
-    const { data } = await supabase.auth.getUser();
-    return data?.user?.email || "A teammate";
+    return getLocalUser()?.email || "A teammate";
   };
 
   const sendInviteNotifications = async ({ userId, targetEmail, resolvedTitle, senderEmail }) => {
@@ -146,13 +146,10 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
 
     if (!isLocalOnlyApiUrl(API_URL)) {
       try {
-        const { data: sessionData } = await supabase.auth.getSession();
-        const accessToken = sessionData?.session?.access_token;
         const response = await fetch(`${API_URL}/api/send-invite`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
           },
           body: JSON.stringify({
             toEmail: targetEmail,
@@ -277,9 +274,7 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
       setCollaborators(prev);
       setMessage({ type: "error", text: "Failed to update role: " + error.message });
     } else if (target?.user_id) {
-      const {
-        data: { user: actor },
-      } = await supabase.auth.getUser();
+      const actor = getLocalUser();
       await sendUserNotification({
         recipientId: target.user_id,
         senderId: actor?.id,
@@ -344,10 +339,7 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
     setCreatingLink(true);
     setMessage({ type: "", text: "" });
     try {
-      const {
-        data: { user: currentUser },
-      } = await supabase.auth.getUser();
-      if (!currentUser?.id) throw new Error("Sign in required to generate invitation links.");
+      const currentUser = getLocalUser();
 
       const rawToken =
         typeof window !== "undefined" && window.crypto?.randomUUID

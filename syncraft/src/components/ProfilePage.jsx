@@ -5,7 +5,6 @@ import {
   Camera,
   CheckCircle,
   AlertCircle,
-  KeyRound,
   Save,
   Trash2,
   User as UserIcon,
@@ -13,6 +12,7 @@ import {
   Moon,
 } from "lucide-react";
 import { supabase } from "./supabase_client";
+import { updateLocalUser } from "./local_user";
 import { getInitialDarkMode, setThemeMode } from "../utils/theme";
 import "./ProfilePage.css";
 
@@ -60,6 +60,7 @@ export default function ProfilePage({ user }) {
 
   const [darkMode, setDarkMode] = useState(getInitialDarkMode);
   const [fullName, setFullName] = useState(user?.user_metadata?.full_name || "");
+  const [email, setEmail] = useState(user?.email || "");
   const [jobTitle, setJobTitle] = useState("");
   const [bio, setBio] = useState("");
   const [avatarUrl, setAvatarUrl] = useState(user?.user_metadata?.avatar_url || "");
@@ -67,12 +68,6 @@ export default function ProfilePage({ user }) {
   const [savingProfile, setSavingProfile] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [profileFeedback, setProfileFeedback] = useState({ type: "", text: "" });
-
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [changingPassword, setChangingPassword] = useState(false);
-  const [passwordFeedback, setPasswordFeedback] = useState({ type: "", text: "" });
 
   useEffect(() => {
     if (!user?.id) return;
@@ -88,6 +83,7 @@ export default function ProfilePage({ user }) {
 
       if (active && !error && data) {
         setFullName(data.full_name || user?.user_metadata?.full_name || "");
+        setEmail(data.email || user?.email || "");
         setJobTitle(data.job_title || "");
         setBio(data.bio || "");
         setAvatarUrl(data.avatar_url || user?.user_metadata?.avatar_url || "");
@@ -121,18 +117,19 @@ export default function ProfilePage({ user }) {
     setProfileFeedback({ type: "", text: "" });
 
     try {
-      const { error: authErr } = await supabase.auth.updateUser({
+      const normalizedEmail = email.trim().toLowerCase() || user.email;
+      updateLocalUser({
+        email: normalizedEmail,
         data: {
           full_name: trimmedName,
-          avatar_url: avatarUrl || null,
+          avatar_url: avatarUrl || "",
         },
       });
-      if (authErr) throw authErr;
 
       const { error: tableErr } = await supabase.from("profiles").upsert(
         {
           id: user.id,
-          email: user.email,
+          email: normalizedEmail,
           full_name: trimmedName,
           job_title: jobTitle.trim(),
           bio: bio.trim(),
@@ -185,13 +182,13 @@ export default function ProfilePage({ user }) {
       }
 
       setAvatarUrl(nextUrl);
-      await supabase.auth.updateUser({ data: { avatar_url: nextUrl } });
+      updateLocalUser({ data: { avatar_url: nextUrl } });
       await supabase
         .from("profiles")
         .upsert(
           {
             id: user.id,
-            email: user.email,
+            email: email.trim().toLowerCase() || user.email,
             full_name: fullName.trim() || user.email,
             avatar_url: nextUrl,
             updated_at: new Date().toISOString(),
@@ -211,7 +208,7 @@ export default function ProfilePage({ user }) {
 
   const handleRemoveAvatar = async () => {
     setAvatarUrl("");
-    await supabase.auth.updateUser({ data: { avatar_url: null } });
+    updateLocalUser({ data: { avatar_url: "" } });
     await supabase
       .from("profiles")
       .update({ avatar_url: null, updated_at: new Date().toISOString() })
@@ -219,48 +216,6 @@ export default function ProfilePage({ user }) {
       .then(() => {})
       .catch(() => {});
     setProfileFeedback({ type: "success", text: "Profile picture removed." });
-  };
-
-  const handleChangePassword = async (e) => {
-    e.preventDefault();
-    setPasswordFeedback({ type: "", text: "" });
-
-    if (!currentPassword) {
-      setPasswordFeedback({ type: "error", text: "Please enter your current password." });
-      return;
-    }
-    if (newPassword.length < 6) {
-      setPasswordFeedback({ type: "error", text: "New password must be at least 6 characters." });
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setPasswordFeedback({ type: "error", text: "New passwords do not match." });
-      return;
-    }
-
-    setChangingPassword(true);
-    try {
-      const { error: verifyErr } = await supabase.auth.signInWithPassword({
-        email: user.email,
-        password: currentPassword,
-      });
-      if (verifyErr) {
-        setPasswordFeedback({ type: "error", text: "Current password is incorrect." });
-        return;
-      }
-
-      const { error: updateErr } = await supabase.auth.updateUser({ password: newPassword });
-      if (updateErr) throw updateErr;
-
-      setCurrentPassword("");
-      setNewPassword("");
-      setConfirmPassword("");
-      setPasswordFeedback({ type: "success", text: "Password changed successfully." });
-    } catch (err) {
-      setPasswordFeedback({ type: "error", text: err.message || "Could not change password." });
-    } finally {
-      setChangingPassword(false);
-    }
   };
 
   const initials = (fullName || user?.email || "U").charAt(0).toUpperCase();
@@ -290,8 +245,8 @@ export default function ProfilePage({ user }) {
 
       <main className="profile-container">
         <header className="profile-header">
-          <h1>Account &amp; Profile Settings</h1>
-          <p>Manage your public identity, profile avatar, and account security.</p>
+          <h1>Profile &amp; Preferences</h1>
+          <p>Manage your display identity, profile avatar, and workspace theme.</p>
         </header>
 
         <div className="profile-grid">
@@ -356,7 +311,14 @@ export default function ProfilePage({ user }) {
             <form className="profile-form" onSubmit={handleSaveProfile}>
               <div className="profile-field">
                 <label htmlFor="profile-email">Email</label>
-                <input id="profile-email" type="email" value={user?.email || ""} disabled />
+                <input
+                  id="profile-email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="user@codraft.local"
+                  disabled={profileLoading || savingProfile}
+                />
               </div>
 
               <div className="profile-field">
@@ -399,69 +361,6 @@ export default function ProfilePage({ user }) {
               <button type="submit" className="profile-btn-primary" disabled={savingProfile}>
                 <Save size={16} />
                 <span>{savingProfile ? "Saving..." : "Save Profile"}</span>
-              </button>
-            </form>
-          </section>
-
-          <section className="profile-card" aria-labelledby="security-heading">
-            <div className="profile-card-title">
-              <KeyRound size={20} aria-hidden="true" />
-              <h2 id="security-heading">Change Password</h2>
-            </div>
-
-            {passwordFeedback.text && (
-              <div className={`profile-alert ${passwordFeedback.type}`} role="status">
-                {passwordFeedback.type === "success" ? (
-                  <CheckCircle size={17} />
-                ) : (
-                  <AlertCircle size={17} />
-                )}
-                <span>{passwordFeedback.text}</span>
-              </div>
-            )}
-
-            <form className="profile-form" onSubmit={handleChangePassword}>
-              <div className="profile-field">
-                <label htmlFor="current-password">Current Password</label>
-                <input
-                  id="current-password"
-                  type="password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  placeholder="Enter current password"
-                  required
-                />
-              </div>
-
-              <div className="profile-field">
-                <label htmlFor="new-password">New Password</label>
-                <input
-                  id="new-password"
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="At least 6 characters"
-                  minLength={6}
-                  required
-                />
-              </div>
-
-              <div className="profile-field">
-                <label htmlFor="confirm-new-password">Confirm New Password</label>
-                <input
-                  id="confirm-new-password"
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter new password"
-                  minLength={6}
-                  required
-                />
-              </div>
-
-              <button type="submit" className="profile-btn-primary" disabled={changingPassword}>
-                <KeyRound size={16} />
-                <span>{changingPassword ? "Updating..." : "Update Password"}</span>
               </button>
             </form>
           </section>

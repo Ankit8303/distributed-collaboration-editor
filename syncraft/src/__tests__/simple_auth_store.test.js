@@ -1,4 +1,9 @@
-import { simpleAuth } from "../components/simple_auth";
+import {
+  DEFAULT_LOCAL_USER,
+  getLocalUser,
+  subscribeLocalUser,
+  updateLocalUser,
+} from "../components/local_user";
 import { localDb } from "../components/local_db";
 import { shouldUseHocuspocusWs } from "../utils/network";
 
@@ -8,46 +13,30 @@ if (!global.crypto) {
 const Y = require("yjs");
 const { SupabaseYjsProvider } = require("../components/supabase_yjs_provider");
 
-describe("Simple Auth & Local DB end-to-end (no Supabase signup)", () => {
+describe("Local User & Local DB end-to-end (no login system)", () => {
   beforeEach(() => {
     localStorage.clear();
   });
 
-  test("signUp -> signOut -> signInWithPassword works immediately", async () => {
-    const signup = await simpleAuth.signUp({
-      email: "AshwaniC270@gmail.com",
-      password: "mypassword1",
-      options: { data: { full_name: "Ashwani" } },
+  test("getLocalUser returns default guest user and updateLocalUser persists & notifies subscribers", () => {
+    const initial = getLocalUser();
+    expect(initial.id).toBe(DEFAULT_LOCAL_USER.id);
+    expect(initial.email).toBe(DEFAULT_LOCAL_USER.email);
+
+    const events = [];
+    const unsubscribe = subscribeLocalUser((u) => events.push(u));
+
+    const updated = updateLocalUser({
+      email: "  Alex@CoDraft.dev ",
+      data: { full_name: "Alex Writer" },
     });
 
-    expect(signup.error).toBeNull();
-    expect(signup.data.user.email).toBe("ashwanic270@gmail.com");
-    expect(signup.data.session.access_token).toBeTruthy();
+    expect(updated.email).toBe("alex@codraft.dev");
+    expect(updated.user_metadata.full_name).toBe("Alex Writer");
+    expect(getLocalUser().email).toBe("alex@codraft.dev");
+    expect(events).toHaveLength(1);
 
-    const dup = await simpleAuth.signUp({
-      email: "ashwanic270@gmail.com",
-      password: "mypassword1",
-      options: { data: { full_name: "Ashwani" } },
-    });
-    expect(dup.error).toBeTruthy();
-
-    await simpleAuth.signOut();
-    const afterLogout = await simpleAuth.getSession();
-    expect(afterLogout.data.session).toBeNull();
-
-    const badLogin = await simpleAuth.signInWithPassword({
-      email: "ashwanic270@gmail.com",
-      password: "wrongpassword",
-    });
-    expect(badLogin.error).toBeTruthy();
-
-    const goodLogin = await simpleAuth.signInWithPassword({
-      email: "  ashwanic270@gmail.com ",
-      password: "mypassword1",
-    });
-    expect(goodLogin.error).toBeNull();
-    expect(goodLogin.data.user.id).toBe(signup.data.user.id);
-    expect(goodLogin.data.session.access_token).toBeTruthy();
+    unsubscribe();
   });
 
   test("localDb supports documents CRUD, single PGRST116, and rpc", async () => {
@@ -81,25 +70,19 @@ describe("Simple Auth & Local DB end-to-end (no Supabase signup)", () => {
   });
 
   test("localDb RPCs (get_user_by_email, accept_document_invitation), range(), and realtime channels work", async () => {
-    const owner = await simpleAuth.signUp({
-      email: "owner@example.com",
-      password: "password123",
-      options: { data: { full_name: "Owner" } },
-    });
-    const invitee = await simpleAuth.signUp({
-      email: "teammate@example.com",
-      password: "password123",
-      options: { data: { full_name: "Teammate" } },
-    });
+    await localDb.from("profiles").insert([
+      { id: "u-owner", email: "owner@example.com", full_name: "Owner" },
+      { id: "u-teammate", email: "teammate@example.com", full_name: "Teammate" },
+    ]);
 
     // p_email returns array for InviteCollaborator
     const arrRes = await localDb.rpc("get_user_by_email", { p_email: "OWNER@example.com" });
     expect(arrRes.data).toHaveLength(1);
-    expect(arrRes.data[0].id).toBe(owner.data.user.id);
+    expect(arrRes.data[0].id).toBe("u-owner");
 
     // user_email returns scalar id for WorkspaceDetailPage
     const scalarRes = await localDb.rpc("get_user_by_email", { user_email: "teammate@example.com" });
-    expect(scalarRes.data).toBe(invitee.data.user.id);
+    expect(scalarRes.data).toBe("u-teammate");
 
     // Realtime channel receives INSERT events
     const received = [];
@@ -113,15 +96,15 @@ describe("Simple Auth & Local DB end-to-end (no Supabase signup)", () => {
       .subscribe();
 
     await localDb.from("document_comments").insert([
-      { document_id: "doc-1", body: "Hello realtime", author_id: owner.data.user.id },
+      { document_id: "doc-1", body: "Hello realtime", author_id: "u-owner" },
     ]);
     expect(received).toHaveLength(1);
     expect(received[0].body).toBe("Hello realtime");
     await localDb.removeChannel(ch);
 
-    // document_invitations + accept_document_invitation
+    // document_invitations + accept_document_invitation works for default local user without login
     await localDb.from("document_invitations").insert([
-      { document_id: "doc-1", token: "tok-123", role: "editor", created_by: owner.data.user.id },
+      { document_id: "doc-1", token: "tok-123", role: "editor", created_by: "u-owner" },
     ]);
     const accepted = await localDb.rpc("accept_document_invitation", { p_token: "tok-123" });
     expect(accepted.error).toBeNull();
@@ -130,7 +113,7 @@ describe("Simple Auth & Local DB end-to-end (no Supabase signup)", () => {
 
     // Duplicate collaborator insert returns 23505
     const dupCollab = await localDb.from("collaborators").insert([
-      { document_id: "doc-1", user_id: invitee.data.user.id, role: "viewer" },
+      { document_id: "doc-1", user_id: DEFAULT_LOCAL_USER.id, role: "viewer" },
     ]);
     expect(dupCollab.error.code).toBe("23505");
 

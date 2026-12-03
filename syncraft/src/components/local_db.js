@@ -1,7 +1,7 @@
+import { getLocalUser } from "./local_user";
+
 const DB_STORAGE_KEY = "codraft-local-db-v1";
 const STORAGE_BUCKETS_KEY = "codraft-local-storage-v1";
-const USERS_STORAGE_KEY = "codraft-simple-users";
-const SESSION_STORAGE_KEY = "codraft-simple-session";
 
 function generateId() {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -408,37 +408,19 @@ export const localDb = {
       const scalarMode = params.user_email !== undefined && params.p_email === undefined;
 
       const profiles = getTable(db, "profiles");
-      const localUsers = readStore(USERS_STORAGE_KEY, []);
+      const currentUser = getLocalUser();
+      const allUsers = [
+        ...profiles,
+        {
+          id: currentUser.id,
+          email: currentUser.email,
+          full_name: currentUser.user_metadata?.full_name || "",
+          avatar_url: currentUser.user_metadata?.avatar_url || "",
+        },
+      ];
       let match =
-        profiles.find((p) => String(p.email || "").toLowerCase() === target) ||
-        localUsers.find((u) => String(u.email || "").toLowerCase() === target) ||
+        allUsers.find((p) => String(p.email || "").toLowerCase() === target) ||
         null;
-
-      if (!match && target) {
-        const apiUrl = String(process.env.REACT_APP_API_URL || "").replace(/\/+$/, "");
-        const session = readStore(SESSION_STORAGE_KEY, null);
-        if (apiUrl && typeof fetch === "function" && session?.access_token) {
-          try {
-            const res = await fetch(
-              `${apiUrl}/api/users/lookup?email=${encodeURIComponent(target)}`,
-              { headers: { Authorization: `Bearer ${session.access_token}` } }
-            );
-            if (res.ok) {
-              const json = await res.json().catch(() => ({}));
-              if (json?.user?.id) {
-                match = {
-                  id: json.user.id,
-                  email: json.user.email,
-                  full_name: json.user.user_metadata?.full_name || "",
-                  avatar_url: json.user.user_metadata?.avatar_url || "",
-                };
-              }
-            }
-          } catch {
-            // ignore network lookup fallback errors
-          }
-        }
-      }
 
       if (scalarMode) {
         return { data: match ? match.id : null, error: null };
@@ -462,11 +444,17 @@ export const localDb = {
       const docId = params.p_document_id || params.p_doc_id || params.doc_id || params.document_id;
       const collabs = getTable(db, "collaborators").filter((c) => c.document_id === docId);
       const profiles = getTable(db, "profiles");
-      const localUsers = readStore(USERS_STORAGE_KEY, []);
+      const currentUser = getLocalUser();
       const rows = collabs.map((c) => {
         const profile =
           profiles.find((p) => p.id === c.user_id) ||
-          localUsers.find((u) => u.id === c.user_id);
+          (c.user_id === currentUser.id
+            ? {
+                email: currentUser.email,
+                full_name: currentUser.user_metadata?.full_name || "",
+                avatar_url: currentUser.user_metadata?.avatar_url || "",
+              }
+            : null);
         return {
           ...c,
           email: profile?.email || c.email || "",
@@ -479,11 +467,7 @@ export const localDb = {
 
     if (fnName === "accept_document_invitation") {
       const token = params.p_token || params.token;
-      const session = readStore(SESSION_STORAGE_KEY, null);
-      const userId = params.p_user_id || params.user_id || session?.user?.id;
-      if (!userId) {
-        return { data: { ok: false, error: "Sign in required to accept invitation." }, error: null };
-      }
+      const userId = params.p_user_id || params.user_id || getLocalUser().id;
 
       const docInvites = getTable(db, "document_invitations");
       const legacyInvites = getTable(db, "invitations");
@@ -547,9 +531,12 @@ export const localDb = {
   },
 
   channel(name) {
+    let broadcastChannel = null;
     const ch = {
       name,
+      _isLocalChannel: true,
       _listeners: [],
+      _broadcastListeners: [],
       on(type, config, callback) {
         if (type === "postgres_changes" && typeof callback === "function") {
           ch._listeners.push({
@@ -558,15 +545,55 @@ export const localDb = {
             filter: config?.filter || null,
             callback,
           });
+        } else if (type === "broadcast" && typeof callback === "function") {
+          ch._broadcastListeners.push({
+            event: config?.event || "*",
+            callback,
+          });
         }
         return ch;
       },
-      subscribe() {
+      send({ type, event, payload }) {
+        if (type === "broadcast" && broadcastChannel) {
+          try {
+            broadcastChannel.postMessage({ event, payload });
+          } catch {
+            // ignore BroadcastChannel errors
+          }
+        }
+      },
+      subscribe(statusCallback) {
         activeChannels.add(ch);
+        if (ch._broadcastListeners.length > 0 && typeof BroadcastChannel !== "undefined") {
+          try {
+            broadcastChannel = new BroadcastChannel(`codraft-bc-${name}`);
+            broadcastChannel.onmessage = (evt) => {
+              const msg = evt?.data || {};
+              ch._broadcastListeners.forEach((listener) => {
+                if (listener.event === "*" || listener.event === msg.event) {
+                  try {
+                    listener.callback({ payload: msg.payload });
+                  } catch {
+                    // ignore listener errors
+                  }
+                }
+              });
+            };
+          } catch {
+            // ignore BroadcastChannel errors
+          }
+        }
+        if (typeof statusCallback === "function") {
+          statusCallback("SUBSCRIBED");
+        }
         return ch;
       },
       unsubscribe() {
         activeChannels.delete(ch);
+        if (broadcastChannel) {
+          broadcastChannel.close();
+          broadcastChannel = null;
+        }
         return Promise.resolve("ok");
       },
     };
@@ -574,7 +601,10 @@ export const localDb = {
   },
 
   removeChannel(ch) {
-    if (ch) activeChannels.delete(ch);
+    if (ch) {
+      activeChannels.delete(ch);
+      ch.unsubscribe?.();
+    }
     return Promise.resolve("ok");
   },
 };

@@ -41,35 +41,27 @@ const server = new Server({
   debounce: 2000,
   maxDebounce: 10000,
   extensions,
-  async onAuthenticate({ token, documentName, connectionConfig }) {
-    const access = await verifyDocumentAccess({
-      token,
-      documentName,
-      supabaseUrl: SUPABASE_URL,
-      supabaseKey: SUPABASE_KEY,
-    });
+  async onAuthenticate({ documentName, connectionConfig }) {
+    const access = await verifyDocumentAccess({ documentName });
     if (access.readOnly) {
       connectionConfig.readOnly = true;
     }
-    logger.info("ws_authenticated", {
+    logger.info("ws_connected_room", {
       documentName,
       role: access.role,
       readOnly: Boolean(access.readOnly),
     });
     return {
-      token: access.token || null,
-      user: access.user || null,
       role: access.role,
       readOnly: Boolean(access.readOnly),
     };
   },
-  async onLoadDocument({ documentName, document, context }) {
+  async onLoadDocument({ documentName, document }) {
     if (!document.isEmpty) return;
     const update = await loadDocumentContent({
       documentName,
       supabaseUrl: SUPABASE_URL,
       supabaseKey: SUPABASE_KEY,
-      token: context?.token,
     });
     if (update && update.byteLength > 0) {
       Y.applyUpdate(document, update);
@@ -77,7 +69,7 @@ const server = new Server({
     }
   },
   async onStoreDocument({ documentName, document, context }) {
-    if (context?.readOnly || !context?.token) return;
+    if (context?.readOnly) return;
     const startNs = process.hrtime.bigint();
     try {
       const update = Y.encodeStateAsUpdate(document);
@@ -86,7 +78,6 @@ const server = new Server({
         updateUint8Array: update,
         supabaseUrl: SUPABASE_URL,
         supabaseKey: SUPABASE_KEY,
-        token: context.token,
       });
       const durationSec = Number(process.hrtime.bigint() - startNs) / 1e9;
 
@@ -128,8 +119,6 @@ const server = new Server({
 
 const app = createHttpApp({
   allowedOrigins,
-  supabaseUrl: SUPABASE_URL,
-  supabaseKey: SUPABASE_KEY,
   redisClient: redis,
   getHealthStats: () => ({
     rooms: server.hocuspocus.documents.size,
