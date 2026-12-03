@@ -6,8 +6,9 @@ import {
   subscribeLocalUser,
   updateLocalUser,
 } from "../components/local_user";
-import { decodeInviteToken, encodeInviteToken } from "../utils/inviteToken";
+import { decodeInviteToken, deterministicUuidFromKey, encodeInviteToken } from "../utils/inviteToken";
 import { localDb } from "../components/local_db";
+import { createHybridClient } from "../components/hybrid_db";
 import { shouldUseHocuspocusWs } from "../utils/network";
 
 if (!global.crypto) {
@@ -21,10 +22,11 @@ describe("Local User & Local DB end-to-end (no login system)", () => {
     localStorage.clear();
   });
 
-  test("getLocalUser returns default guest user and updateLocalUser persists & notifies subscribers", () => {
+  test("getLocalUser generates a persistent UUID and updateLocalUser persists & notifies subscribers", () => {
     const initial = getLocalUser();
-    expect(initial.id).toBe(DEFAULT_LOCAL_USER.id);
+    expect(initial.id).toMatch(/^[0-9a-f-]{36}$/i);
     expect(initial.email).toBe(DEFAULT_LOCAL_USER.email);
+    expect(getLocalUser().id).toBe(initial.id);
 
     const events = [];
     const unsubscribe = subscribeLocalUser((u) => events.push(u));
@@ -90,6 +92,87 @@ describe("Local User & Local DB end-to-end (no login system)", () => {
     });
     const expiredRes = await localDb.rpc("accept_document_invitation", { p_token: expiredToken });
     expect(expiredRes.data.ok).toBe(false);
+  });
+
+  test("createHybridClient syncs to remote DB when available and falls back cleanly to localDb on error", async () => {
+    const remoteRows = new Map();
+    const mockRemote = {
+      from: (table) => {
+        const filters = [];
+        let mode = "select";
+        let payload = null;
+        const exec = async () => {
+          if (table === "documents" && mode === "upsert") {
+            const list = Array.isArray(payload) ? payload : [payload];
+            list.forEach((r) => remoteRows.set(r.id, r));
+            return { data: list, error: null };
+          }
+          if (table === "documents" && mode === "select") {
+            let rows = Array.from(remoteRows.values());
+            filters.forEach(([col, val]) => {
+              rows = rows.filter((r) => r[col] === val);
+            });
+            return { data: rows, error: null };
+          }
+          return { data: [], error: null };
+        };
+        const b = {
+          select: () => b,
+          upsert: (data) => {
+            mode = "upsert";
+            payload = data;
+            return b;
+          },
+          eq: (c, v) => {
+            filters.push([c, v]);
+            return b;
+          },
+          maybeSingle: async () => {
+            const r = await exec();
+            return { data: r.data[0] || null, error: null };
+          },
+          then: (res, rej) => exec().then(res, rej),
+        };
+        return b;
+      },
+    };
+
+    const hybrid = createHybridClient(mockRemote);
+    const created = await hybrid
+      .from("documents")
+      .insert([{ title: "Cloud Synced Doc", owner_id: deterministicUuidFromKey("owner") }])
+      .select()
+      .single();
+
+    expect(created.error).toBeNull();
+    expect(remoteRows.has(created.data.id)).toBe(true);
+
+    // Clear localStorage to simulate a second browser loading via link
+    localStorage.clear();
+    const fetchedFromCloud = await hybrid
+      .from("documents")
+      .select("*")
+      .eq("id", created.data.id)
+      .maybeSingle();
+
+    expect(fetchedFromCloud.data?.title).toBe("Cloud Synced Doc");
+
+    // Failing remote falls back seamlessly to localDb
+    const failingHybrid = createHybridClient({
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: () => Promise.resolve({ data: null, error: { message: "RLS denied" } }),
+          }),
+        }),
+      }),
+    });
+    const fallbackRes = await failingHybrid
+      .from("documents")
+      .select("*")
+      .eq("id", created.data.id)
+      .maybeSingle();
+    expect(fallbackRes.data?.title).toBe("Cloud Synced Doc");
   });
 
   test("localDb supports documents CRUD, single PGRST116, and rpc", async () => {
@@ -166,7 +249,7 @@ describe("Local User & Local DB end-to-end (no login system)", () => {
 
     // Duplicate collaborator insert returns 23505
     const dupCollab = await localDb.from("collaborators").insert([
-      { document_id: "doc-1", user_id: DEFAULT_LOCAL_USER.id, role: "viewer" },
+      { document_id: "doc-1", user_id: getLocalUser().id, role: "viewer" },
     ]);
     expect(dupCollab.error.code).toBe("23505");
 

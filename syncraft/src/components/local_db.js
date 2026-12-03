@@ -8,7 +8,11 @@ function generateId() {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
-  return `row-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
 }
 
 function readStore(key, fallback) {
@@ -29,7 +33,29 @@ function writeStore(key, value) {
 }
 
 function loadDb() {
-  return readStore(DB_STORAGE_KEY, {});
+  const db = readStore(DB_STORAGE_KEY, {});
+  const userId = getLocalUser().id;
+  let migrated = false;
+  ["documents", "workspaces", "document_favorites", "document_views", "notifications"].forEach((tbl) => {
+    if (!Array.isArray(db[tbl])) return;
+    db[tbl] = db[tbl].map((row) => {
+      if (row?.owner_id === "local-user") {
+        migrated = true;
+        return { ...row, owner_id: userId };
+      }
+      if (row?.user_id === "local-user") {
+        migrated = true;
+        return { ...row, user_id: userId };
+      }
+      if (row?.recipient_id === "local-user") {
+        migrated = true;
+        return { ...row, recipient_id: userId };
+      }
+      return row;
+    });
+  });
+  if (migrated) saveDb(db);
+  return db;
 }
 
 function saveDb(db) {

@@ -1,6 +1,10 @@
+import React from "react";
+import "@testing-library/jest-dom";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { htmlToMarkdown, validateEditorImageFile } from "../utils/exportMarkdown";
+import FindReplaceBar, { findMatchesInDoc } from "../components/FindReplaceBar";
 
-describe("Phase 6 — Rich Text Export & Image Validation (F41–F46)", () => {
+describe("Phase 6 — Rich Text Export, Find & Replace & Image Validation (F41–F46)", () => {
   test("F46: htmlToMarkdown converts headings, formatting, tasks, links, code, and tables cleanly", () => {
     const sampleHtml = `
       <h1>Architecture Spec</h1>
@@ -35,5 +39,58 @@ describe("Phase 6 — Rich Text Export & Image Validation (F41–F46)", () => {
     expect(validateEditorImageFile({ type: "image/png", size: 6 * 1024 * 1024 })).toBeTruthy();
     expect(validateEditorImageFile({ type: "image/png", size: 1024 })).toBeNull();
     expect(validateEditorImageFile({ type: "image/gif", size: 1024 })).toBeNull();
+  });
+
+  test("findMatchesInDoc and FindReplaceBar count matches and support Replace All", () => {
+    const fakeDoc = {
+      descendants(cb) {
+        cb({ isText: true, text: "Hello world, hello CoDraft!" }, 1);
+      },
+    };
+
+    expect(findMatchesInDoc(fakeDoc, "hello", false)).toEqual([
+      { from: 1, to: 6 },
+      { from: 14, to: 19 },
+    ]);
+    expect(findMatchesInDoc(fakeDoc, "hello", true)).toEqual([{ from: 14, to: 19 }]);
+
+    const insertOps = [];
+    const dispatch = jest.fn();
+    const fakeEditor = {
+      state: {
+        doc: fakeDoc,
+        tr: {
+          insertText: (text, from, to) => insertOps.push({ text, from, to }),
+        },
+      },
+      view: { dispatch },
+      on: jest.fn(),
+      off: jest.fn(),
+      chain: () => ({
+        setTextSelection: () => ({
+          scrollIntoView: () => ({ run: jest.fn() }),
+        }),
+        focus: () => ({
+          setTextSelection: () => ({
+            scrollIntoView: () => ({ run: jest.fn() }),
+          }),
+          insertContentAt: () => ({ run: jest.fn() }),
+        }),
+      }),
+    };
+
+    render(<FindReplaceBar isOpen={true} onClose={jest.fn()} editor={fakeEditor} canEdit={true} />);
+
+    fireEvent.change(screen.getByLabelText(/find in document/i), { target: { value: "hello" } });
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/replace with/i), { target: { value: "Hi" } });
+    fireEvent.click(screen.getByRole("button", { name: /replace all/i }));
+
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(insertOps).toEqual([
+      { text: "Hi", from: 14, to: 19 },
+      { text: "Hi", from: 1, to: 6 },
+    ]);
   });
 });

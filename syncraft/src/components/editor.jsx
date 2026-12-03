@@ -37,7 +37,8 @@ import FloatingBubbleMenu from './FloatingBubbleMenu'
 import EditorStatusBar from './EditorStatusBar'
 import CommentsPanel from './CommentsPanel'
 import ActivityFeedPanel from './ActivityFeedPanel'
-import { MessageSquare, Activity, FileCode } from 'lucide-react'
+import FindReplaceBar from './FindReplaceBar'
+import { MessageSquare, Activity, FileCode, Search } from 'lucide-react'
 import { getTemplateById } from '../utils/templates'
 import { htmlToMarkdown, validateEditorImageFile } from '../utils/exportMarkdown'
 import { logDocumentActivity } from '../utils/activity'
@@ -47,6 +48,8 @@ import { supabase } from "./supabase_client"
 import {
   generateCollaboratorIdentity,
   getTabCollaboratorIdentity,
+  pickColorFromString,
+  updateLocalUser,
   updateTabCollaboratorIdentity,
 } from "./local_user"
 import { saveAs } from "file-saver"
@@ -91,6 +94,8 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
   const [showSaveVersionModal, setShowSaveVersionModal] = useState(false);
   const [showComments, setShowComments] = useState(() => searchParams.get("comments") === "open");
   const [showActivity, setShowActivity] = useState(false);
+  const [showFindReplace, setShowFindReplace] = useState(false);
+  const [focusReplaceInput, setFocusReplaceInput] = useState(false);
   const [openCommentsCount, setOpenCommentsCount] = useState(0);
   const [currentFont, setCurrentFont] = useState('default')
   const [alerts, setAlerts] = useState([])
@@ -143,6 +148,26 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     window.addEventListener("keydown", handleEsc)
     return () => window.removeEventListener("keydown", handleEsc)
   }, [showImageModal, showLeaveModal])
+
+  // Ctrl+F / Ctrl+H keyboard shortcut for Find & Replace
+  useEffect(() => {
+    const handleFindShortcut = (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const key = String(e.key || "").toLowerCase()
+        if (key === "f") {
+          e.preventDefault()
+          setFocusReplaceInput(false)
+          setShowFindReplace(true)
+        } else if (key === "h") {
+          e.preventDefault()
+          setFocusReplaceInput(true)
+          setShowFindReplace(true)
+        }
+      }
+    }
+    window.addEventListener("keydown", handleFindShortcut)
+    return () => window.removeEventListener("keydown", handleFindShortcut)
+  }, [])
 
   // ✅ Use refs to ensure provider is created only once per docId
   const providerRef = useRef(null)
@@ -915,6 +940,24 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
       provider.awareness.setLocalStateField("typing", { isTyping: false })
     }
   }, [editor, provider])
+
+  const handleRenameSelf = useCallback(
+    (nextName) => {
+      const trimmed = String(nextName || "").trim()
+      if (!trimmed) return
+      const nextIdentity = {
+        name: trimmed,
+        color: pickColorFromString(trimmed),
+      }
+      updateTabCollaboratorIdentity(docId, nextIdentity)
+      setCollaboratorIdentity(nextIdentity)
+      if (!isCollabLink) {
+        updateLocalUser({ data: { full_name: trimmed } })
+      }
+      showAlert(`Display name updated to "${trimmed}"`, "success", 2000)
+    },
+    [docId, isCollabLink]
+  )
 
   const slashItems = useMemo(() => [
     {
@@ -2007,9 +2050,22 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
                 : "Offline (Local)"}
             </span>
             {isViewer && <span className="view-only-badge">View Only</span>}
-            <Collaborators provider={provider} />
+            <Collaborators provider={provider} onRenameSelf={handleRenameSelf} />
             {!isPublicGuest && (
               <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFocusReplaceInput(false)
+                    setShowFindReplace((prev) => !prev)
+                  }}
+                  className={`icon-button ${showFindReplace ? "active" : ""}`}
+                  title="Find & Replace (Ctrl+F)"
+                  aria-label="Find and Replace"
+                  aria-pressed={showFindReplace}
+                >
+                  <Search size={18} />
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -2064,7 +2120,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         {/* Mobile Hamburger Menu */}
         <div className="mobile-only mobile-header">
           <div className="mobile-collaborators">
-            <Collaborators provider={provider} />
+            <Collaborators provider={provider} onRenameSelf={handleRenameSelf} />
           </div>
           <div className="mobile-header-actions">
             <NotificationBell
@@ -2244,6 +2300,14 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
       </div>
 
       <EditorContent className='editor-div' editor={editor} />
+
+      <FindReplaceBar
+        isOpen={showFindReplace}
+        onClose={() => setShowFindReplace(false)}
+        editor={editor}
+        canEdit={isOwner || isEditor}
+        focusReplace={focusReplaceInput}
+      />
 
       <FloatingBubbleMenu editor={editor} position={bubbleMenuPos} />
 

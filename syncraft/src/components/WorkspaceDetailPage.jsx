@@ -6,6 +6,7 @@ import {
   getFolderBreadcrumb,
   wouldCreateFolderCycle,
 } from "../utils/workspaceTree";
+import { deterministicUuidFromKey } from "../utils/inviteToken";
 import { logDocumentActivity } from "../utils/activity";
 import {
   ArrowLeft,
@@ -215,7 +216,7 @@ export default function WorkspaceDetailPage({ user }) {
     const resolvedUserId =
       (Array.isArray(resolvedUserData)
         ? resolvedUserData[0]?.id
-        : resolvedUserData) || `member:${trimmed}`;
+        : resolvedUserData) || deterministicUuidFromKey(`member:${trimmed}`);
 
     const { data, error: insertErr } = await supabase
       .from("workspace_members")

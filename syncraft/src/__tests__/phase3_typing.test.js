@@ -1,6 +1,6 @@
 import React from "react";
 import "@testing-library/jest-dom";
-import { render, screen, act } from "@testing-library/react";
+import { render, screen, act, fireEvent } from "@testing-library/react";
 import Collaborators, { formatTypingLabel } from "../components/collaborators";
 
 function createMockProvider(initialStates, clientID = 1) {
@@ -64,7 +64,7 @@ describe("Phase 3 — Live Typing Indicators (F22)", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
-  test("Collaborators renders multi-word initials cleanly for unique guest names", () => {
+  test("Collaborators renders multi-word initials cleanly and allows inline self rename", () => {
     const provider = createMockProvider(
       [
         [1, { user: { name: "Cobalt Fox", color: "#1d4ed8" } }],
@@ -72,9 +72,17 @@ describe("Phase 3 — Live Typing Indicators (F22)", () => {
       ],
       1
     );
+    const onRenameSelf = jest.fn();
 
-    render(<Collaborators provider={provider} />);
+    render(<Collaborators provider={provider} onRenameSelf={onRenameSelf} />);
     expect(screen.getByText("CF")).toBeInTheDocument();
     expect(screen.getByText("AO")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /change your display name/i }));
+    const input = screen.getByRole("textbox", { name: /your display name/i });
+    fireEvent.change(input, { target: { value: "Ankit" } });
+    fireEvent.submit(input.closest("form"));
+
+    expect(onRenameSelf).toHaveBeenCalledWith("Ankit");
   });
 });

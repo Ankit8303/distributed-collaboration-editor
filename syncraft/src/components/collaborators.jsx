@@ -9,10 +9,12 @@ export function formatTypingLabel(names) {
   return `${names.length} collaborators are typing…`
 }
 
-export default function Collaborators({ provider }) {
+export default function Collaborators({ provider, onRenameSelf = null }) {
   const [users, setUsers] = useState([])
   const [typingNames, setTypingNames] = useState([])
   const [hoveredUser, setHoveredUser] = useState(null)
+  const [editingSelf, setEditingSelf] = useState(false)
+  const [draftName, setDraftName] = useState("")
 
   useEffect(() => {
     if (!provider?.awareness) return
@@ -76,6 +78,22 @@ export default function Collaborators({ provider }) {
           key={idx}
           onMouseEnter={() => setHoveredUser(idx)}
           onMouseLeave={() => setHoveredUser(null)}
+          onClick={() => {
+            if (u?.isLocal && onRenameSelf) {
+              setDraftName(u.name || "")
+              setEditingSelf((prev) => !prev)
+            }
+          }}
+          role={u?.isLocal && onRenameSelf ? "button" : undefined}
+          tabIndex={u?.isLocal && onRenameSelf ? 0 : undefined}
+          onKeyDown={(e) => {
+            if (u?.isLocal && onRenameSelf && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault()
+              setDraftName(u.name || "")
+              setEditingSelf((prev) => !prev)
+            }
+          }}
+          aria-label={u?.isLocal && onRenameSelf ? `Change your display name (${u.name})` : undefined}
           style={{
             position: "relative",
             width: "32px",
@@ -89,17 +107,17 @@ export default function Collaborators({ provider }) {
             fontSize: "0.75rem",
             fontWeight: "600",
             cursor: "pointer",
-            border: "2px solid white",
+            border: u?.isLocal ? "2px solid #0f766e" : "2px solid white",
             boxShadow: "0 2px 4px rgba(0,0,0,0.1)",
             transition: "transform 0.2s ease, box-shadow 0.2s ease",
             transform: hoveredUser === idx ? "scale(1.1)" : "scale(1)",
-            zIndex: hoveredUser === idx ? 10 : 1
+            zIndex: hoveredUser === idx || (u?.isLocal && editingSelf) ? 10 : 1
           }}
         >
           {getInitials(u?.name)}
           
           {/* Tooltip on hover */}
-          {hoveredUser === idx && (
+          {hoveredUser === idx && !(u?.isLocal && editingSelf) && (
             <div style={{
               position: "absolute",
               top: "calc(100% + 8px)",
@@ -115,7 +133,7 @@ export default function Collaborators({ provider }) {
               zIndex: 1000,
               animation: "fadeIn 0.2s ease"
             }}>
-              {u?.name || "Anonymous"}{u?.isLocal ? " (You)" : ""}
+              {u?.name || "Anonymous"}{u?.isLocal ? (onRenameSelf ? " (You · click to rename)" : " (You)") : ""}
               {/* Triangle pointer */}
               <div style={{
                 position: "absolute",
@@ -129,6 +147,38 @@ export default function Collaborators({ provider }) {
                 borderBottom: "4px solid #1f2937"
               }} />
             </div>
+          )}
+
+          {u?.isLocal && editingSelf && onRenameSelf && (
+            <form
+              className="self-rename-popover"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => {
+                e.preventDefault()
+                const trimmed = draftName.trim()
+                if (trimmed) {
+                  onRenameSelf(trimmed)
+                }
+                setEditingSelf(false)
+              }}
+            >
+              <input
+                type="text"
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                placeholder="Your display name"
+                aria-label="Your display name"
+                maxLength={40}
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation()
+                    setEditingSelf(false)
+                  }
+                }}
+              />
+              <button type="submit">Save</button>
+            </form>
           )}
         </div>
       ))}

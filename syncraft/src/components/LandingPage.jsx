@@ -1,9 +1,11 @@
 import { useNavigate } from 'react-router-dom'
+import { getLocalUser } from './local_user'
 import './LandingPage.css'
 import iconPng from '../assets/favi-new-120.png';
 
 export default function LandingPage() {
   const navigate = useNavigate()
+  const openWorkspace = () => navigate(`/my-documents/${getLocalUser().id}`)
 
   const features = [
     {
@@ -79,7 +81,7 @@ export default function LandingPage() {
               <button onClick={() => navigate('/demo')} className="demo-button">
                 Try Demo
               </button>
-              <button onClick={() => navigate('/my-documents/local-user')} className="signin-button">
+              <button onClick={openWorkspace} className="signin-button">
                 Open Workspace
               </button>
             </div>
@@ -121,7 +123,7 @@ export default function LandingPage() {
 
             {/* CTA Button */}
             <button
-              onClick={() => navigate('/my-documents/local-user')}
+              onClick={openWorkspace}
               className="cta-button"
             >
               <span>Get Started Free</span>
@@ -437,7 +439,7 @@ export default function LandingPage() {
             </ul>
 
             <button
-              onClick={() => navigate('/my-documents/local-user')}
+              onClick={openWorkspace}
               className="pricing-button"
             >
               Get Started Free
@@ -476,7 +478,7 @@ export default function LandingPage() {
             Offline or online, your work always stays in sync.
           </p>
           <button
-            onClick={() => navigate('/my-documents/local-user')}
+            onClick={openWorkspace}
             className="cta-button-white"
           >
             <span>Get Started Free</span>

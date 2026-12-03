@@ -1029,3 +1029,133 @@ col {
   text-decoration: underline;
   cursor: pointer;
 }
+
+/* Inline Collaborator Rename Popover */
+.self-rename-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  background: var(--bg-surface, #ffffff);
+  color: var(--text-primary, #0f172a);
+  border: 1px solid var(--border-default, #e2e8f0);
+  border-radius: 10px;
+  padding: 0.45rem;
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.18);
+  display: flex;
+  gap: 0.35rem;
+  z-index: 1200;
+  white-space: nowrap;
+}
+
+.self-rename-popover input {
+  width: 150px;
+  padding: 0.35rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-default, #cbd5e1);
+  background: var(--bg-canvas, #faf9f6);
+  color: inherit;
+  font-size: 0.82rem;
+}
+
+.self-rename-popover button {
+  padding: 0.35rem 0.65rem;
+  border-radius: 6px;
+  border: none;
+  background: #0f766e;
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Find & Replace Floating Bar */
+.find-replace-bar {
+  position: fixed;
+  top: 72px;
+  right: 20px;
+  width: min(370px, calc(100vw - 24px));
+  background: var(--bg-surface, #ffffff);
+  color: var(--text-primary, #0f172a);
+  border: 1px solid var(--border-default, #e2e8f0);
+  border-radius: 12px;
+  padding: 0.65rem;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  z-index: 980;
+}
+
+.find-replace-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.find-input-group {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1px solid var(--border-default, #cbd5e1);
+  border-radius: 8px;
+  padding: 0.3rem 0.5rem;
+  background: var(--bg-canvas, #faf9f6);
+}
+
+.find-input-icon {
+  color: var(--text-muted, #64748b);
+  flex-shrink: 0;
+}
+
+.find-input-group input,
+.replace-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font-size: 0.84rem;
+}
+
+.replace-input {
+  border: 1px solid var(--border-default, #cbd5e1);
+  border-radius: 8px;
+  padding: 0.38rem 0.55rem;
+  background: var(--bg-canvas, #faf9f6);
+}
+
+.find-match-count {
+  font-size: 0.75rem;
+  color: var(--text-muted, #64748b);
+  white-space: nowrap;
+}
+
+.find-case-btn,
+.find-nav-btn,
+.find-action-btn {
+  border: 1px solid var(--border-default, #cbd5e1);
+  background: var(--bg-surface, #ffffff);
+  color: inherit;
+  border-radius: 7px;
+  padding: 0.32rem 0.5rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.find-case-btn.active {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #ffffff;
+}
+
+.find-nav-btn:disabled,
+.find-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

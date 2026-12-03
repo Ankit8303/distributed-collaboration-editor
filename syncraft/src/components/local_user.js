@@ -1,7 +1,18 @@
 const LOCAL_USER_STORAGE_KEY = "codraft-local-user-v1";
 
+function generateUuidV4() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
 export const DEFAULT_LOCAL_USER = {
-  id: "local-user",
+  id: "00000000-0000-4000-8000-000000000001",
   email: "user@codraft.local",
   user_metadata: {
     full_name: "CoDraft User",
@@ -11,9 +22,10 @@ export const DEFAULT_LOCAL_USER = {
 
 const userListeners = new Set();
 
-function cloneDefaultUser() {
+function createBrowserUser() {
   return {
-    ...DEFAULT_LOCAL_USER,
+    id: generateUuidV4(),
+    email: DEFAULT_LOCAL_USER.email,
     user_metadata: { ...DEFAULT_LOCAL_USER.user_metadata },
   };
 }
@@ -21,11 +33,20 @@ function cloneDefaultUser() {
 export function getLocalUser() {
   try {
     const raw = localStorage.getItem(LOCAL_USER_STORAGE_KEY);
-    if (!raw) return cloneDefaultUser();
+    if (!raw) {
+      const fresh = createBrowserUser();
+      localStorage.setItem(LOCAL_USER_STORAGE_KEY, JSON.stringify(fresh));
+      return fresh;
+    }
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return cloneDefaultUser();
-    return {
-      id: parsed.id || DEFAULT_LOCAL_USER.id,
+    if (!parsed || typeof parsed !== "object") {
+      const fresh = createBrowserUser();
+      localStorage.setItem(LOCAL_USER_STORAGE_KEY, JSON.stringify(fresh));
+      return fresh;
+    }
+    const isLegacyId = !parsed.id || parsed.id === "local-user";
+    const resolved = {
+      id: isLegacyId ? generateUuidV4() : parsed.id,
       email: parsed.email || DEFAULT_LOCAL_USER.email,
       user_metadata: {
         full_name:
@@ -36,8 +57,12 @@ export function getLocalUser() {
           DEFAULT_LOCAL_USER.user_metadata.avatar_url,
       },
     };
+    if (isLegacyId) {
+      localStorage.setItem(LOCAL_USER_STORAGE_KEY, JSON.stringify(resolved));
+    }
+    return resolved;
   } catch {
-    return cloneDefaultUser();
+    return createBrowserUser();
   }
 }
 

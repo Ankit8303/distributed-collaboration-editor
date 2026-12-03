@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { supabase } from "./supabase_client";
 import { getLocalUser } from "./local_user";
-import { encodeInviteToken, decodeInviteToken } from "../utils/inviteToken";
+import { encodeInviteToken, decodeInviteToken, deterministicUuidFromKey } from "../utils/inviteToken";
 import { isLocalOnlyApiUrl } from "../utils/network";
 import { logDocumentActivity, sendUserNotification } from "../utils/activity";
 import "./InviteCollaborator.css";
@@ -132,11 +132,11 @@ export default function InviteCollaborator({
     return getLocalUser()?.email || "A teammate";
   };
 
-  const sendInviteNotifications = async ({ userId, targetEmail, resolvedTitle, senderEmail, inviteUrl }) => {
+  const sendInviteNotifications = async ({ userId, targetEmail, resolvedTitle, senderEmail, inviteUrl, skipLocalInbox = false }) => {
     let inboxOk = false;
     let emailStatus = { sent: false, configured: false };
 
-    if (!String(userId || "").startsWith("invite:")) {
+    if (!skipLocalInbox) {
       const { error: notifError } = await supabase
         .from("notifications")
         .insert([{
@@ -195,7 +195,7 @@ export default function InviteCollaborator({
       });
 
       const resolvedId = Array.isArray(data) && data.length > 0 ? data[0].id : null;
-      const userId = resolvedId || `invite:${trimmedEmail}`;
+      const userId = resolvedId || deterministicUuidFromKey(`invite:${trimmedEmail}`);
 
       const { error: insertError } = await supabase
         .from("collaborators")
@@ -246,6 +246,7 @@ export default function InviteCollaborator({
         resolvedTitle,
         senderEmail,
         inviteUrl,
+        skipLocalInbox: !resolvedId,
       });
 
       let copiedInvite = false;
