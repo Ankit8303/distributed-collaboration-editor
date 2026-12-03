@@ -1333,6 +1333,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
   }
 
   const handleLogout = async () => {
+    await supabase.auth.signOut()
     navigate('/')
   }
 

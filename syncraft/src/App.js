@@ -3,6 +3,7 @@ import { useState, useEffect } from "react"
 import { supabase } from "./components/supabase_client"
 
 import LandingPage from "./components/LandingPage"
+import Login from "./components/login"
 import Documents from "./components/documents"
 import Tiptap from "./components/editor"
 import SyncraftLoader from "./components/Loader"
@@ -18,15 +19,6 @@ import NotificationsPage from "./components/NotificationsPage"
 import PrivacyPolicy from "./components/PrivacyPolicy"
 import TermsOfService from "./components/TermsOfService"
 import CookiePolicy from "./components/CookiePolicy"
-
-const DEFAULT_WORKSPACE_USER = {
-  id: "local-user",
-  email: "user@codraft.local",
-  user_metadata: {
-    full_name: "CoDraft User",
-    avatar_url: "",
-  },
-}
 
 /* ─────────────────────────────────────────────
    Wake up backend (cold start fix)
@@ -79,76 +71,85 @@ function App() {
 
   if (loading) return <SyncraftLoader message="Loading" />
 
-  const activeUser = session?.user || DEFAULT_WORKSPACE_USER
-
   return (
     <Routes>
       {/* Public landing page */}
-      <Route path="/" element={<LandingPage />} />
-
-      {/* Legacy /login route redirects directly to workspace */}
       <Route
-        path="/login"
-        element={<PostAuthRedirect userId={activeUser.id} />}
+        path="/"
+        element={
+          session
+            ? <Navigate to={`/my-documents/${session.user.id}`} replace />
+            : <LandingPage />
+        }
       />
 
-      {/* Documents list */}
+      {/* Login */}
+      <Route
+        path="/login"
+        element={
+          session
+            ? <PostAuthRedirect userId={session.user.id} />
+            : <Login />
+        }
+      />
+
+      {/* Documents list (protected) */}
       <Route
         path="/my-documents/:userId"
-        element={<Documents />}
+        element={session ? <Documents /> : <Navigate to="/" replace />}
       />
       <Route
         path="/favorites"
-        element={<Documents defaultTab="favorites" />}
+        element={session ? <Documents defaultTab="favorites" /> : <Navigate to="/login" replace />}
       />
       <Route
         path="/trash"
-        element={<TrashPage user={activeUser} />}
+        element={session ? <TrashPage user={session.user} /> : <Navigate to="/login" replace />}
       />
       <Route
         path="/workspaces"
-        element={<WorkspaceDashboard user={activeUser} />}
+        element={session ? <WorkspaceDashboard user={session.user} /> : <Navigate to="/login" replace />}
       />
       <Route
         path="/workspaces/:workspaceId"
-        element={<WorkspaceDetailPage user={activeUser} />}
+        element={session ? <WorkspaceDetailPage user={session.user} /> : <Navigate to="/login" replace />}
       />
       <Route
         path="/search"
-        element={<SearchPage user={activeUser} />}
+        element={session ? <SearchPage user={session.user} /> : <Navigate to="/login" replace />}
       />
       <Route
         path="/notifications"
-        element={<NotificationsPage user={activeUser} />}
+        element={session ? <NotificationsPage user={session.user} /> : <Navigate to="/login" replace />}
       />
 
-      {/* Editor */}
+      {/* Editor (protected) */}
       <Route
         path="/documents/:userId/:docId"
-        element={<EditorWrapper user={activeUser} />}
+        element={<ProtectedEditor session={session} />}
       />
 
       {/* Direct shareable collaboration link */}
       <Route
         path="/collab/:docId"
-        element={<EditorWrapper user={activeUser} />}
+        element={<ProtectedEditor session={session} />}
       />
       <Route
         path="/invite/:token"
-        element={<InviteAcceptPage user={activeUser} />}
+        element={<ProtectedInviteAccept session={session} />}
       />
 
       {/* Update password */}
       <Route path="/update-password" element={<UpdatePassword />} />
 
-      {/* User profile & preferences */}
+      {/* User profile & security settings */}
       <Route
         path="/profile"
-        element={<ProfilePage user={activeUser} />}
+        element={session ? <ProfilePage user={session.user} /> : <Navigate to="/login" replace />}
       />
       <Route
         path="/settings"
-        element={<ProfilePage user={activeUser} />}
+        element={session ? <ProfilePage user={session.user} /> : <Navigate to="/login" replace />}
       />
 
       <Route path="/demo" element={<DemoEditor />} />
@@ -178,6 +179,60 @@ function PostAuthRedirect({ userId }) {
   const [searchParams] = useSearchParams()
   const safeRedirect = getSafeRedirect(searchParams.get("redirect"))
   return <Navigate to={safeRedirect || `/my-documents/${userId}`} replace />
+}
+
+function ProtectedInviteAccept({ session }) {
+  const { token } = useParams()
+  if (!session) {
+    const target = encodeURIComponent(`/invite/${token}`)
+    return <Navigate to={`/login?redirect=${target}`} replace />
+  }
+  return <InviteAcceptPage user={session.user} />
+}
+
+function ProtectedEditor({ session }) {
+  const { docId } = useParams()
+  const [publicChecked, setPublicChecked] = useState(false)
+  const [isPublicDoc, setIsPublicDoc] = useState(false)
+
+  useEffect(() => {
+    if (session || !docId) return
+    let active = true
+    const checkPublic = async () => {
+      const { data } = await supabase
+        .from("documents")
+        .select("*")
+        .eq("id", docId)
+        .maybeSingle()
+      if (active) {
+        setIsPublicDoc(Boolean(data?.is_public))
+        setPublicChecked(true)
+      }
+    }
+    checkPublic()
+    return () => {
+      active = false
+    }
+  }, [session, docId])
+
+  if (session) {
+    return <EditorWrapper user={session.user} />
+  }
+
+  if (!publicChecked) {
+    return <SyncraftLoader message="Checking document access" />
+  }
+
+  if (isPublicDoc) {
+    return <Tiptap docId={docId} user={{ id: "public-guest", email: "Guest Viewer" }} isPublicGuest />
+  }
+
+  return (
+    <Navigate
+      to={`/login?redirect=${encodeURIComponent(`/collab/${docId}`)}`}
+      replace
+    />
+  )
 }
 
 function EditorWrapper({ user }) {

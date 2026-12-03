@@ -91,6 +91,13 @@ describe("Simple Auth & Local DB end-to-end (no Supabase signup)", () => {
     expect(ch).toBeTruthy();
     await supabase.removeChannel(ch);
 
+    const signup = await simpleAuth.signUp({
+      email: "dashboard@example.com",
+      password: "mypassword1",
+      options: { data: { full_name: "Dashboard User" } },
+    });
+    expect(signup.error).toBeNull();
+
     render(<Documents />);
 
     await waitFor(() => {
