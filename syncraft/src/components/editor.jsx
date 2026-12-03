@@ -37,8 +37,11 @@ import FloatingBubbleMenu from './FloatingBubbleMenu'
 import EditorStatusBar from './EditorStatusBar'
 import CommentsPanel from './CommentsPanel'
 import ActivityFeedPanel from './ActivityFeedPanel'
+import PeerChatPanel from './PeerChatPanel'
+import DocumentOutline from './DocumentOutline'
 import FindReplaceBar from './FindReplaceBar'
-import { MessageSquare, Activity, FileCode, Search } from 'lucide-react'
+import { MessageSquare, MessageCircle, Activity, FileCode, Search, ListTree } from 'lucide-react'
+import { resolvePeerCursorPos, scrollEditorToPos } from '../utils/followCursor'
 import { getTemplateById } from '../utils/templates'
 import { htmlToMarkdown, validateEditorImageFile } from '../utils/exportMarkdown'
 import { logDocumentActivity } from '../utils/activity'
@@ -62,6 +65,7 @@ import {
   SupabaseYjsProvider,
   uint8ToBase64,
   DB_LOAD_ORIGIN,
+  REMOTE_ORIGIN,
 } from './supabase_yjs_provider'
 import { shouldUseHocuspocusWs } from '../utils/network'
 import SyncraftLoader from './Loader'
@@ -94,9 +98,15 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
   const [showSaveVersionModal, setShowSaveVersionModal] = useState(false);
   const [showComments, setShowComments] = useState(() => searchParams.get("comments") === "open");
   const [showActivity, setShowActivity] = useState(false);
+  const [showPeerChat, setShowPeerChat] = useState(false);
+  const [showOutline, setShowOutline] = useState(false);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [followedPeer, setFollowedPeer] = useState(null);
   const [showFindReplace, setShowFindReplace] = useState(false);
   const [focusReplaceInput, setFocusReplaceInput] = useState(false);
   const [openCommentsCount, setOpenCommentsCount] = useState(0);
+  const [saveStatus, setSaveStatus] = useState("idle");
+  const [lastSavedAt, setLastSavedAt] = useState(null);
   const [currentFont, setCurrentFont] = useState('default')
   const [alerts, setAlerts] = useState([])
 
@@ -128,6 +138,16 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
   const [slashMenu, setSlashMenu] = useState(null)
   const lastSavedTitleRef = useRef("")
   const lastAutoSnapshotTextRef = useRef("")
+  const isProgrammaticScrollRef = useRef(0)
+  const lastFollowedPosRef = useRef(null)
+  const seenChatCountRef = useRef(null)
+  const autoSaveTimerRef = useRef(null)
+  const autoSaveRetryTimerRef = useRef(null)
+  const pendingDirtyRef = useRef(false)
+  const saveInFlightRef = useRef(false)
+  const showPeerChatRef = useRef(false)
+  const saveDocActionRef = useRef(null)
+  const flushAutoSaveRef = useRef(null)
 
   const toggleTheme = () => {
     setDarkMode((prev) => {
@@ -149,9 +169,9 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     return () => window.removeEventListener("keydown", handleEsc)
   }, [showImageModal, showLeaveModal])
 
-  // Ctrl+F / Ctrl+H keyboard shortcut for Find & Replace
+  // Ctrl+F / Ctrl+H (Find & Replace) and Ctrl+S (Immediate Save) keyboard shortcuts
   useEffect(() => {
-    const handleFindShortcut = (e) => {
+    const handleGlobalShortcuts = (e) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const key = String(e.key || "").toLowerCase()
         if (key === "f") {
@@ -162,15 +182,21 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
           e.preventDefault()
           setFocusReplaceInput(true)
           setShowFindReplace(true)
+        } else if (key === "s") {
+          e.preventDefault()
+          if (typeof saveDocActionRef.current === "function") {
+            saveDocActionRef.current()
+          }
         }
       }
     }
-    window.addEventListener("keydown", handleFindShortcut)
-    return () => window.removeEventListener("keydown", handleFindShortcut)
+    window.addEventListener("keydown", handleGlobalShortcuts)
+    return () => window.removeEventListener("keydown", handleGlobalShortcuts)
   }, [])
 
   // ✅ Use refs to ensure provider is created only once per docId
   const providerRef = useRef(null)
+  const indexedDbRef = useRef(null)
   const ydocRef = useRef(null)
   const currentDocIdRef = useRef(null)
   const canPersistRef = useRef(false)
@@ -200,6 +226,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     // ✅ Persist Y.Doc to IndexedDB for offline support
     if (typeof window !== "undefined") {
       const persistence = new IndexeddbPersistence(docId, ydocRef.current)
+      indexedDbRef.current = persistence
 
       persistence.on("synced", () => {
         console.log("💾 IndexedDB loaded for doc:", docId)
@@ -250,7 +277,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         supabase,
         name: docId,
         document: ydocRef.current,
-        canPersist: () => canPersistRef.current,
+        canPersist: () => false,
         onStatus: ({ status }) => {
           setConnectionStatus(status)
           if (status === 'connecting') {
@@ -649,15 +676,17 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         ])
         if (!active) return
 
-        ;(cRows || []).forEach((row) => {
-          if (row?.id && !commentsMap.has(row.id)) commentsMap.set(row.id, row)
-        })
-        ;(aRows || []).forEach((row) => {
-          if (row?.id && !activitiesMap.has(row.id)) activitiesMap.set(row.id, row)
-        })
-        ;(vRows || []).forEach((row) => {
-          if (row?.id && !versionsMap.has(row.id)) versionsMap.set(row.id, row)
-        })
+        ydoc.transact(() => {
+          ;(cRows || []).forEach((row) => {
+            if (row?.id && !commentsMap.has(row.id)) commentsMap.set(row.id, row)
+          })
+          ;(aRows || []).forEach((row) => {
+            if (row?.id && !activitiesMap.has(row.id)) activitiesMap.set(row.id, row)
+          })
+          ;(vRows || []).forEach((row) => {
+            if (row?.id && !versionsMap.has(row.id)) versionsMap.set(row.id, row)
+          })
+        }, DB_LOAD_ORIGIN)
       } catch {
         // ignore hydration errors
       }
@@ -941,6 +970,173 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     }
   }, [editor, provider])
 
+  // Unified debounced cloud + local DB Auto-Save across Hocuspocus and Supabase providers
+  useEffect(() => {
+    if (!ydoc || !docId) return
+    pendingDirtyRef.current = false
+    setSaveStatus("idle")
+
+    const handleDocMutation = (_update, origin) => {
+      if (!canPersistRef.current) return
+      if (
+        origin === REMOTE_ORIGIN ||
+        origin === DB_LOAD_ORIGIN ||
+        origin === providerRef.current ||
+        origin === indexedDbRef.current
+      ) {
+        return
+      }
+      pendingDirtyRef.current = true
+      setSaveStatus("dirty")
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current)
+      autoSaveTimerRef.current = setTimeout(() => {
+        if (typeof flushAutoSaveRef.current === "function") {
+          flushAutoSaveRef.current()
+        }
+      }, 2500)
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden" && pendingDirtyRef.current) {
+        if (typeof flushAutoSaveRef.current === "function") {
+          flushAutoSaveRef.current()
+        }
+      }
+    }
+
+    ydoc.on("update", handleDocMutation)
+    document.addEventListener("visibilitychange", handleVisibilityChange)
+
+    return () => {
+      ydoc.off("update", handleDocMutation)
+      document.removeEventListener("visibilitychange", handleVisibilityChange)
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current)
+      if (autoSaveRetryTimerRef.current) clearTimeout(autoSaveRetryTimerRef.current)
+    }
+  }, [ydoc, docId])
+
+  // Track unread Peer Chat messages while chat drawer is closed
+  useEffect(() => {
+    showPeerChatRef.current = showPeerChat
+    if (!ydoc) return
+    const chatArray = ydoc.getArray("codraft-peer-chat")
+    if (showPeerChat) {
+      seenChatCountRef.current = chatArray.length
+      setUnreadChatCount(0)
+    }
+  }, [showPeerChat, ydoc])
+
+  useEffect(() => {
+    if (!ydoc || !docId) return
+    const chatArray = ydoc.getArray("codraft-peer-chat")
+    seenChatCountRef.current = chatArray.length
+
+    const handleChatUpdate = () => {
+      const total = chatArray.length
+      if (showPeerChatRef.current) {
+        seenChatCountRef.current = total
+        setUnreadChatCount(0)
+        return
+      }
+      const prevSeen = seenChatCountRef.current ?? total
+      if (total > prevSeen) {
+        const myId = user?.id || "local-user"
+        const allItems = chatArray.toArray()
+        const newForeign = allItems
+          .slice(prevSeen)
+          .filter((item) => item && item.senderId !== myId).length
+        if (newForeign > 0) {
+          setUnreadChatCount((c) => c + newForeign)
+        }
+        seenChatCountRef.current = total
+      }
+    }
+
+    chatArray.observe(handleChatUpdate)
+    return () => {
+      chatArray.unobserve(handleChatUpdate)
+    }
+  }, [ydoc, docId, user?.id])
+
+  // Follow-Peer Cursor: track followed collaborator cursor & exit on manual scroll/edit
+  const handleToggleFollowPeer = useCallback(
+    (peer) => {
+      if (!peer || peer.clientId == null) return
+      if (followedPeer?.clientId === peer.clientId) {
+        setFollowedPeer(null)
+        return
+      }
+      const state = provider?.awareness?.getStates()?.get(peer.clientId)
+      const pos = resolvePeerCursorPos(editor, ydoc, state)
+      if (pos === null) {
+        showAlert(`${peer.name || "Peer"} hasn't placed cursor yet`, "info")
+        setFollowedPeer(null)
+        return
+      }
+      lastFollowedPosRef.current = pos
+      isProgrammaticScrollRef.current = Date.now() + 750
+      scrollEditorToPos(editor, pos)
+      setFollowedPeer({
+        clientId: peer.clientId,
+        name: peer.name || "Collaborator",
+        color: peer.color || "#f59e0b",
+      })
+    },
+    [followedPeer?.clientId, provider, editor, ydoc]
+  )
+
+  useEffect(() => {
+    if (!followedPeer || !provider?.awareness || !editor || !ydoc) return
+
+    const syncFollowedCursor = () => {
+      const states = provider.awareness.getStates()
+      if (!states.has(followedPeer.clientId)) {
+        showAlert(`${followedPeer.name || "Peer"} left`, "info")
+        setFollowedPeer(null)
+        return
+      }
+      const state = states.get(followedPeer.clientId)
+      const pos = resolvePeerCursorPos(editor, ydoc, state)
+      if (pos === null) {
+        showAlert(`${followedPeer.name || "Peer"} hasn't placed cursor yet`, "info")
+        setFollowedPeer(null)
+        return
+      }
+      if (lastFollowedPosRef.current !== pos) {
+        lastFollowedPosRef.current = pos
+        isProgrammaticScrollRef.current = Date.now() + 750
+        scrollEditorToPos(editor, pos)
+      }
+    }
+
+    const cancelFollow = () => {
+      setFollowedPeer(null)
+    }
+
+    const handleWindowScroll = () => {
+      if (Date.now() > isProgrammaticScrollRef.current) {
+        setFollowedPeer(null)
+      }
+    }
+
+    provider.awareness.on("change", syncFollowedCursor)
+    window.addEventListener("wheel", cancelFollow, { passive: true })
+    window.addEventListener("touchmove", cancelFollow, { passive: true })
+    window.addEventListener("scroll", handleWindowScroll, { passive: true })
+    const editorDom = editor.view?.dom
+    editorDom?.addEventListener("pointerdown", cancelFollow)
+    editorDom?.addEventListener("keydown", cancelFollow)
+
+    return () => {
+      provider.awareness.off("change", syncFollowedCursor)
+      window.removeEventListener("wheel", cancelFollow)
+      window.removeEventListener("touchmove", cancelFollow)
+      window.removeEventListener("scroll", handleWindowScroll)
+      editorDom?.removeEventListener("pointerdown", cancelFollow)
+      editorDom?.removeEventListener("keydown", cancelFollow)
+    }
+  }, [followedPeer, provider, editor, ydoc])
+
   const handleRenameSelf = useCallback(
     (nextName) => {
       const trimmed = String(nextName || "").trim()
@@ -1173,51 +1369,106 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     }
   }, [userRole, navigate])
 
-  async function saveDocument(docId, ydoc) {
-    try {
+  const persistDocumentContent = useCallback(
+    async (targetDocId, targetYdoc) => {
+      if (!targetDocId || !targetYdoc) return { error: new Error("Missing document") }
       const { data: docData } = await supabase
         .from("documents")
         .select("title")
-        .eq("id", docId)
+        .eq("id", targetDocId)
         .maybeSingle()
 
       const resolvedTitle = docData?.title || currentTitle || "Untitled Document"
-      if (resolvedTitle === "Untitled Document") {
-        setCurrentTitle(resolvedTitle)
-        setShowRenameModal(true)
-        setMobileMenuOpen(false)
-        return
-      }
-
-      const update = Y.encodeStateAsUpdate(ydoc)
+      const update = Y.encodeStateAsUpdate(targetYdoc)
       const base64 = uint8ToBase64(update)
 
-      let error = null
       if (docData) {
         const res = await supabase
           .from("documents")
           .update({ content: base64 })
-          .eq("id", docId)
-        error = res.error
-      } else {
-        const res = await supabase
-          .from("documents")
-          .upsert(
-            {
-              id: docId,
-              title: resolvedTitle,
-              owner_id: user?.id || "local-user",
-              content: base64,
-            },
-            { onConflict: "id" }
-          )
-        error = res.error
+          .eq("id", targetDocId)
+        return { error: res.error || null, resolvedTitle }
       }
+
+      const res = await supabase
+        .from("documents")
+        .upsert(
+          {
+            id: targetDocId,
+            title: resolvedTitle,
+            owner_id: user?.id || "local-user",
+            content: base64,
+          },
+          { onConflict: "id" }
+        )
+      return { error: res.error || null, resolvedTitle }
+    },
+    [currentTitle, user?.id]
+  )
+
+  const flushAutoSave = useCallback(async () => {
+    if (!docId || !ydoc || !canPersistRef.current) return true
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current)
+      autoSaveTimerRef.current = null
+    }
+    if (autoSaveRetryTimerRef.current) {
+      clearTimeout(autoSaveRetryTimerRef.current)
+      autoSaveRetryTimerRef.current = null
+    }
+    if (saveInFlightRef.current) return false
+
+    saveInFlightRef.current = true
+    setSaveStatus("saving")
+    try {
+      const { error } = await persistDocumentContent(docId, ydoc)
+      if (error) {
+        pendingDirtyRef.current = true
+        setSaveStatus("error")
+        autoSaveRetryTimerRef.current = setTimeout(() => {
+          flushAutoSave()
+        }, 5000)
+        return false
+      }
+      pendingDirtyRef.current = false
+      setSaveStatus("saved")
+      setLastSavedAt(Date.now())
+      return true
+    } catch {
+      pendingDirtyRef.current = true
+      setSaveStatus("error")
+      autoSaveRetryTimerRef.current = setTimeout(() => {
+        flushAutoSave()
+      }, 5000)
+      return false
+    } finally {
+      saveInFlightRef.current = false
+    }
+  }, [docId, ydoc, persistDocumentContent])
+
+  async function saveDocument(docId, ydoc) {
+    if (!canPersistRef.current) return
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current)
+      autoSaveTimerRef.current = null
+    }
+    if (autoSaveRetryTimerRef.current) {
+      clearTimeout(autoSaveRetryTimerRef.current)
+      autoSaveRetryTimerRef.current = null
+    }
+    setSaveStatus("saving")
+    try {
+      const { error } = await persistDocumentContent(docId, ydoc)
 
       if (error) {
         console.error("Error saving document:", error)
+        pendingDirtyRef.current = true
+        setSaveStatus("error")
         showAlert("Failed to save document.", "error")
       } else {
+        pendingDirtyRef.current = false
+        setSaveStatus("saved")
+        setLastSavedAt(Date.now())
         showAlert("Save successful", "success")
         console.log("✅ Document saved")
         await saveSnapshot(docId, ydoc, {
@@ -1237,9 +1488,23 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
       setMobileMenuOpen(false)
     } catch (err) {
       console.error("Unexpected error saving doc:", err)
+      pendingDirtyRef.current = true
+      setSaveStatus("error")
       showAlert("Failed to save document.", "error")
     }
   }
+
+  useEffect(() => {
+    flushAutoSaveRef.current = flushAutoSave
+  }, [flushAutoSave])
+
+  useEffect(() => {
+    saveDocActionRef.current = () => {
+      if (canPersistRef.current && docId && ydoc) {
+        saveDocument(docId, ydoc)
+      }
+    }
+  })
   async function saveSnapshot(
     docId,
     ydoc,
@@ -1782,8 +2047,15 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     editor.chain().focus().redo().run()
   }
 
-  const handleGoHome = () => {
-    setShowLeaveModal(true)
+  const handleGoHome = async () => {
+    if (canPersistRef.current && (pendingDirtyRef.current || saveInFlightRef.current)) {
+      const ok = await flushAutoSave()
+      if (!ok) {
+        setShowLeaveModal(true)
+        return
+      }
+    }
+    navigate("/")
   }
   return (
     <div className={`editor-shell ${darkMode ? "dark" : ""}`}>
@@ -1821,7 +2093,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
               <button
                 onClick={() => saveDocument(docId, ydoc)}
                 className="icon-button"
-                title="Save Document"
+                title="Save Document (Ctrl+S)"
               >
                 <MdSave />
               </button>
@@ -2050,7 +2322,41 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
                 : "Offline (Local)"}
             </span>
             {isViewer && <span className="view-only-badge">View Only</span>}
-            <Collaborators provider={provider} onRenameSelf={handleRenameSelf} />
+            <Collaborators
+              provider={provider}
+              onRenameSelf={handleRenameSelf}
+              followedClientId={followedPeer?.clientId ?? null}
+              onToggleFollowPeer={handleToggleFollowPeer}
+            />
+            <button
+              type="button"
+              onClick={() => setShowOutline((prev) => !prev)}
+              className={`icon-button ${showOutline ? "active" : ""}`}
+              title="Document Outline (TOC)"
+              aria-label="Toggle document outline"
+              aria-pressed={showOutline}
+            >
+              <ListTree size={18} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowPeerChat((prev) => !prev)
+                setShowComments(false)
+                setShowActivity(false)
+              }}
+              className={`icon-button comment-toggle-btn ${showPeerChat ? "active" : ""}`}
+              title="Live Peer Chat"
+              aria-label={`Toggle live peer chat${unreadChatCount > 0 ? ` (${unreadChatCount} unread)` : ""}`}
+              aria-pressed={showPeerChat}
+            >
+              <MessageCircle size={18} />
+              {unreadChatCount > 0 && (
+                <span className="comment-count-badge">
+                  {unreadChatCount > 9 ? "9+" : unreadChatCount}
+                </span>
+              )}
+            </button>
             {!isPublicGuest && (
               <>
                 <button
@@ -2071,6 +2377,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
                   onClick={() => {
                     setShowComments((prev) => !prev)
                     setShowActivity(false)
+                    setShowPeerChat(false)
                   }}
                   className={`icon-button comment-toggle-btn ${showComments ? "active" : ""}`}
                   title="Comments & @Mentions"
@@ -2089,6 +2396,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
                   onClick={() => {
                     setShowActivity((prev) => !prev)
                     setShowComments(false)
+                    setShowPeerChat(false)
                   }}
                   className={`icon-button ${showActivity ? "active" : ""}`}
                   title="Document Activity Feed"
@@ -2120,7 +2428,12 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         {/* Mobile Hamburger Menu */}
         <div className="mobile-only mobile-header">
           <div className="mobile-collaborators">
-            <Collaborators provider={provider} onRenameSelf={handleRenameSelf} />
+            <Collaborators
+              provider={provider}
+              onRenameSelf={handleRenameSelf}
+              followedClientId={followedPeer?.clientId ?? null}
+              onToggleFollowPeer={handleToggleFollowPeer}
+            />
           </div>
           <div className="mobile-header-actions">
             <NotificationBell
@@ -2260,6 +2573,32 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
               </div>
             </div>
 
+            <div className="mobile-menu-section">
+              <div className="mobile-menu-section-title">Navigation & Chat</div>
+              <div className="mobile-menu-buttons">
+                <button
+                  onClick={() => {
+                    setShowOutline((prev) => !prev)
+                    setMobileMenuOpen(false)
+                  }}
+                  className="mobile-menu-button"
+                >
+                  <ListTree size={16} /> Document Outline
+                </button>
+                <button
+                  onClick={() => {
+                    setShowPeerChat(true)
+                    setShowComments(false)
+                    setShowActivity(false)
+                    setMobileMenuOpen(false)
+                  }}
+                  className="mobile-menu-button"
+                >
+                  <MessageCircle size={16} /> Peer Chat{unreadChatCount > 0 ? ` (${unreadChatCount})` : ""}
+                </button>
+              </div>
+            </div>
+
             {!isPublicGuest && (
               <div className="mobile-menu-section">
                 <div className="mobile-menu-section-title">Collaboration</div>
@@ -2268,6 +2607,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
                     onClick={() => {
                       setShowComments(true)
                       setShowActivity(false)
+                      setShowPeerChat(false)
                       setMobileMenuOpen(false)
                     }}
                     className="mobile-menu-button"
@@ -2278,6 +2618,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
                     onClick={() => {
                       setShowActivity(true)
                       setShowComments(false)
+                      setShowPeerChat(false)
                       setMobileMenuOpen(false)
                     }}
                     className="mobile-menu-button"
@@ -2290,7 +2631,13 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
 
             <div className="mobile-menu-section">
               <div className="mobile-menu-buttons">
-                <button onClick={() => { navigate('/'); setMobileMenuOpen(false); }} className="mobile-menu-button">
+                <button
+                  onClick={() => {
+                    setMobileMenuOpen(false)
+                    handleGoHome()
+                  }}
+                  className="mobile-menu-button"
+                >
                   <MdHome /> Home
                 </button>
               </div>
@@ -2299,7 +2646,32 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         </div>
       </div>
 
-      <EditorContent className='editor-div' editor={editor} />
+      {followedPeer && (
+        <div className="following-peer-pill" role="status" aria-live="polite">
+          <span
+            className="following-peer-dot"
+            style={{ background: followedPeer.color || "#f59e0b" }}
+            aria-hidden="true"
+          />
+          <span>Following {followedPeer.name}</span>
+          <button
+            type="button"
+            className="following-peer-stop"
+            onClick={() => setFollowedPeer(null)}
+          >
+            Stop
+          </button>
+        </div>
+      )}
+
+      <div className={`editor-workspace-row ${showOutline ? "with-outline" : ""}`}>
+        <DocumentOutline
+          isOpen={showOutline}
+          onClose={() => setShowOutline(false)}
+          editor={editor}
+        />
+        <EditorContent className='editor-div' editor={editor} />
+      </div>
 
       <FindReplaceBar
         isOpen={showFindReplace}
@@ -2322,6 +2694,9 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         words={docStats.words}
         chars={docStats.chars}
         isLiveSynced={connectionStatus === "connected" && providerSynced}
+        saveStatus={saveStatus}
+        lastSavedAt={lastSavedAt}
+        onRetrySave={flushAutoSave}
       />
 
       {showImageModal && (
@@ -2425,9 +2800,9 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
           aria-labelledby="leave-editor-title"
         >
           <div className="inline-modal" onClick={(e) => e.stopPropagation()}>
-            <h3 id="leave-editor-title">Return to Dashboard?</h3>
+            <h3 id="leave-editor-title">Unsaved Cloud Changes</h3>
             <p className="inline-modal-desc">
-              Make sure you&apos;ve clicked Save if you want to persist a snapshot to the cloud.
+              Your latest edits could not be flushed to the cloud yet (saved locally in this browser). Leave anyway?
             </p>
             <div className="inline-modal-actions">
               <button type="button" className="btn-cancel" onClick={() => setShowLeaveModal(false)}>
@@ -2497,6 +2872,14 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         onClose={() => setShowActivity(false)}
         documentId={docId}
         ydoc={ydoc}
+      />
+      <PeerChatPanel
+        isOpen={showPeerChat}
+        onClose={() => setShowPeerChat(false)}
+        ydoc={ydoc}
+        senderName={collaboratorIdentity.name || user?.email || "Collaborator"}
+        senderColor={collaboratorIdentity.color || "#0f766e"}
+        senderId={user?.id || "local-user"}
       />
       <div className="alert-container">
         {alerts.map(alert => (

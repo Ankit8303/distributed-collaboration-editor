@@ -3,6 +3,14 @@ import "@testing-library/jest-dom";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { htmlToMarkdown, validateEditorImageFile } from "../utils/exportMarkdown";
 import FindReplaceBar, { findMatchesInDoc } from "../components/FindReplaceBar";
+import DocumentOutline, { extractHeadings, findActiveHeadingPos } from "../components/DocumentOutline";
+import PeerChatPanel from "../components/PeerChatPanel";
+import EditorStatusBar, { formatSaveStatusLabel } from "../components/EditorStatusBar";
+
+if (typeof global.crypto === "undefined") {
+  global.crypto = require("crypto").webcrypto;
+}
+const Y = require("yjs");
 
 describe("Phase 6 — Rich Text Export, Find & Replace & Image Validation (F41–F46)", () => {
   test("F46: htmlToMarkdown converts headings, formatting, tasks, links, code, and tables cleanly", () => {
@@ -92,5 +100,103 @@ describe("Phase 6 — Rich Text Export, Find & Replace & Image Validation (F41�
       { text: "Hi", from: 14, to: 19 },
       { text: "Hi", from: 1, to: 6 },
     ]);
+  });
+
+  test("DocumentOutline extracts H1-H3 headings, tracks active heading, and jumps on click", () => {
+    const fakeDoc = {
+      content: { size: 120 },
+      descendants(cb) {
+        cb({ type: { name: "heading" }, attrs: { level: 1 }, textContent: "Intro" }, 2);
+        cb({ type: { name: "paragraph" }, textContent: "Body" }, 20);
+        cb({ type: { name: "heading" }, attrs: { level: 2 }, textContent: "Architecture" }, 45);
+        cb({ type: { name: "heading" }, attrs: { level: 4 }, textContent: "Ignored H4" }, 80);
+      },
+    };
+
+    const headings = extractHeadings(fakeDoc);
+    expect(headings).toHaveLength(2);
+    expect(headings.map((h) => [h.level, h.text])).toEqual([
+      [1, "Intro"],
+      [2, "Architecture"],
+    ]);
+    expect(findActiveHeadingPos(headings, 60)).toBe(45);
+
+    const onJumpToHeading = jest.fn();
+    const fakeEditor = {
+      state: { doc: fakeDoc, selection: { from: 50 } },
+      on: jest.fn(),
+      off: jest.fn(),
+    };
+
+    render(
+      <DocumentOutline
+        isOpen={true}
+        onClose={jest.fn()}
+        editor={fakeEditor}
+        onJumpToHeading={onJumpToHeading}
+      />
+    );
+
+    const archBtn = screen.getByRole("button", { name: "Architecture" });
+    expect(archBtn).toHaveClass("active");
+    fireEvent.click(screen.getByRole("button", { name: "Intro" }));
+    expect(onJumpToHeading).toHaveBeenCalledWith(expect.objectContaining({ pos: 2, text: "Intro" }));
+  });
+
+  test("PeerChatPanel sends messages via Y.Array and syncs live across two Y.Docs", () => {
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+
+    const syncDocs = () => {
+      Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+      Y.applyUpdate(docA, Y.encodeStateAsUpdate(docB));
+    };
+
+    render(
+      <PeerChatPanel
+        isOpen={true}
+        onClose={jest.fn()}
+        ydoc={docA}
+        senderName="Alice"
+        senderColor="#0f766e"
+        senderId="alice-1"
+      />
+    );
+
+    const input = screen.getByRole("textbox", { name: /^chat message$/i });
+    fireEvent.change(input, { target: { value: "Let us review section 2" } });
+    fireEvent.click(screen.getByRole("button", { name: /send chat message/i }));
+
+    expect(screen.getByText("Let us review section 2")).toBeInTheDocument();
+    syncDocs();
+
+    const syncedMessages = docB.getArray("codraft-peer-chat").toArray();
+    expect(syncedMessages).toHaveLength(1);
+    expect(syncedMessages[0]).toMatchObject({
+      senderName: "Alice",
+      text: "Let us review section 2",
+    });
+  });
+
+  test("EditorStatusBar formats auto-save states and triggers retry on failure", () => {
+    const now = Date.now();
+    expect(formatSaveStatusLabel("saving", null, now)).toBe("Saving…");
+    expect(formatSaveStatusLabel("saved", now - 5000, now)).toBe("Saved just now");
+    expect(formatSaveStatusLabel("saved", now - 90000, now)).toBe("Saved 1m ago");
+
+    const onRetrySave = jest.fn();
+    render(
+      <EditorStatusBar
+        words={12}
+        chars={70}
+        isLiveSynced={true}
+        saveStatus="error"
+        onRetrySave={onRetrySave}
+      />
+    );
+
+    const retryBtn = screen.getByRole("button", { name: /retry/i });
+    fireEvent.click(retryBtn);
+    expect(onRetrySave).toHaveBeenCalledTimes(1);
   });
 });

@@ -85,4 +85,32 @@ describe("Phase 3 — Live Typing Indicators (F22)", () => {
 
     expect(onRenameSelf).toHaveBeenCalledWith("Ankit");
   });
+
+  test("Collaborators lets clicking a remote peer toggle Follow-Peer Cursor mode", () => {
+    const provider = createMockProvider(
+      [
+        [1, { user: { name: "Alice", color: "#0f766e" } }],
+        [2, { user: { name: "Bob", color: "#2563eb" } }],
+      ],
+      1
+    );
+    const onToggleFollowPeer = jest.fn();
+
+    render(
+      <Collaborators
+        provider={provider}
+        followedClientId={2}
+        onToggleFollowPeer={onToggleFollowPeer}
+      />
+    );
+
+    const stopFollowBtn = screen.getByRole("button", { name: /stop following bob/i });
+    expect(stopFollowBtn).toHaveAttribute("aria-pressed", "true");
+    expect(stopFollowBtn).toHaveClass("collab-avatar-following");
+
+    fireEvent.click(stopFollowBtn);
+    expect(onToggleFollowPeer).toHaveBeenCalledWith(
+      expect.objectContaining({ clientId: 2, name: "Bob", isLocal: false })
+    );
+  });
 });

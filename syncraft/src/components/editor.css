@@ -1159,3 +1159,231 @@ col {
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* Follow-Peer Cursor Indicator & Avatar Pulse */
+@keyframes collabPulseRing {
+  0%, 100% {
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(245, 158, 11, 0.14);
+  }
+}
+
+.collab-avatar-following {
+  animation: collabPulseRing 1.8s ease-in-out infinite;
+}
+
+.following-peer-pill {
+  position: fixed;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  background: var(--bg-surface, #ffffff);
+  color: var(--text-primary, #0f172a);
+  border: 1px solid #f59e0b;
+  border-radius: 999px;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14);
+  z-index: 950;
+}
+
+.following-peer-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.following-peer-stop {
+  border: none;
+  background: #fef3c7;
+  color: #92400e;
+  border-radius: 999px;
+  padding: 0.18rem 0.55rem;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.editor-shell.dark .following-peer-pill {
+  background: #1e293b;
+  color: #f8fafc;
+}
+
+/* Document Outline (TOC) Sidebar Layout */
+.editor-workspace-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1rem;
+  width: 100%;
+  padding: 0 1rem;
+  box-sizing: border-box;
+}
+
+.editor-workspace-row.with-outline .editor-div {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.doc-outline-sidebar {
+  position: sticky;
+  top: 84px;
+  width: 240px;
+  max-height: calc(100vh - 130px);
+  overflow-y: auto;
+  flex-shrink: 0;
+  margin-top: 2rem;
+  padding: 0.9rem;
+  border-radius: 14px;
+  background: var(--bg-surface, #ffffff);
+  color: var(--text-primary, #0f172a);
+  border: 1px solid var(--border-default, #e2e8f0);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+
+.doc-outline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.doc-outline-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.doc-outline-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted, #64748b);
+  cursor: pointer;
+  padding: 0.2rem;
+  border-radius: 6px;
+}
+
+.doc-outline-empty {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-muted, #64748b);
+}
+
+.doc-outline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.doc-outline-item {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary, #475569);
+  border-radius: 8px;
+  padding: 0.38rem 0.55rem;
+  font-size: 0.82rem;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-left: 2px solid transparent;
+}
+
+.doc-outline-item:hover {
+  background: var(--bg-canvas, #f1f5f9);
+  color: var(--text-primary, #0f172a);
+}
+
+.doc-outline-item.active {
+  background: rgba(15, 118, 110, 0.1);
+  color: #0f766e;
+  border-left-color: #0f766e;
+  font-weight: 600;
+}
+
+.doc-outline-item.level-1 {
+  font-weight: 600;
+}
+
+.doc-outline-item.level-2 {
+  padding-left: 1.05rem;
+  font-size: 0.8rem;
+}
+
+.doc-outline-item.level-3 {
+  padding-left: 1.6rem;
+  font-size: 0.77rem;
+}
+
+.editor-shell.dark .doc-outline-sidebar {
+  background: #1e293b;
+  border-color: #334155;
+  color: #f1f5f9;
+}
+
+.editor-shell.dark .doc-outline-item {
+  color: #cbd5e1;
+}
+
+.editor-shell.dark .doc-outline-item:hover {
+  background: #334155;
+  color: #ffffff;
+}
+
+.editor-shell.dark .doc-outline-item.active {
+  background: rgba(20, 184, 166, 0.16);
+  color: #5eead4;
+  border-left-color: #14b8a6;
+}
+
+@media (max-width: 1024px) {
+  .doc-outline-sidebar {
+    position: fixed;
+    top: 72px;
+    left: 12px;
+    z-index: 960;
+    margin-top: 0;
+    max-height: calc(100vh - 110px);
+    box-shadow: 0 16px 36px rgba(15, 23, 42, 0.24);
+  }
+}
+
+/* Statusbar Save State */
+.statusbar-save-text {
+  font-weight: 500;
+}
+
+.statusbar-save-text.status-saving,
+.statusbar-save-text.status-dirty {
+  color: #d97706;
+}
+
+.statusbar-save-text.status-saved {
+  color: #059669;
+}
+
+.statusbar-retry-btn {
+  border: none;
+  background: rgba(220, 38, 38, 0.12);
+  color: #dc2626;
+  border-radius: 999px;
+  padding: 0.12rem 0.55rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}

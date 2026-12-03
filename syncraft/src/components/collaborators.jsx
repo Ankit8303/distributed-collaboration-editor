@@ -9,7 +9,12 @@ export function formatTypingLabel(names) {
   return `${names.length} collaborators are typing…`
 }
 
-export default function Collaborators({ provider, onRenameSelf = null }) {
+export default function Collaborators({
+  provider,
+  onRenameSelf = null,
+  followedClientId = null,
+  onToggleFollowPeer = null,
+}) {
   const [users, setUsers] = useState([])
   const [typingNames, setTypingNames] = useState([])
   const [hoveredUser, setHoveredUser] = useState(null)
@@ -28,6 +33,8 @@ export default function Collaborators({ provider, onRenameSelf = null }) {
           .filter(([, state]) => Boolean(state?.user))
           .map(([clientId, state]) => ({
             ...state.user,
+            clientId,
+            hasCursor: Boolean(state?.cursor?.head || state?.cursor?.anchor),
             isLocal: clientId === localClientId,
           }))
       )
@@ -73,27 +80,50 @@ export default function Collaborators({ provider, onRenameSelf = null }) {
       gap: "0.25rem",
       position: "relative"
     }}>
-      {users.map((u, idx) => (
+      {users.map((u, idx) => {
+        const isFollowed = !u?.isLocal && followedClientId != null && u?.clientId === followedClientId
+        const isInteractiveSelf = Boolean(u?.isLocal && onRenameSelf)
+        const isInteractivePeer = Boolean(!u?.isLocal && onToggleFollowPeer)
+        const isInteractive = isInteractiveSelf || isInteractivePeer
+
+        return (
         <div
-          key={idx}
+          key={u?.clientId ?? idx}
+          className={isFollowed ? "collab-avatar-following" : undefined}
           onMouseEnter={() => setHoveredUser(idx)}
           onMouseLeave={() => setHoveredUser(null)}
           onClick={() => {
-            if (u?.isLocal && onRenameSelf) {
+            if (isInteractiveSelf) {
               setDraftName(u.name || "")
               setEditingSelf((prev) => !prev)
+            } else if (isInteractivePeer) {
+              onToggleFollowPeer(u)
             }
           }}
-          role={u?.isLocal && onRenameSelf ? "button" : undefined}
-          tabIndex={u?.isLocal && onRenameSelf ? 0 : undefined}
+          role={isInteractive ? "button" : undefined}
+          tabIndex={isInteractive ? 0 : undefined}
+          aria-pressed={isInteractivePeer ? isFollowed : undefined}
           onKeyDown={(e) => {
-            if (u?.isLocal && onRenameSelf && (e.key === "Enter" || e.key === " ")) {
+            if (!isInteractive) return
+            if (e.key === "Enter" || e.key === " ") {
               e.preventDefault()
-              setDraftName(u.name || "")
-              setEditingSelf((prev) => !prev)
+              if (isInteractiveSelf) {
+                setDraftName(u.name || "")
+                setEditingSelf((prev) => !prev)
+              } else if (isInteractivePeer) {
+                onToggleFollowPeer(u)
+              }
             }
           }}
-          aria-label={u?.isLocal && onRenameSelf ? `Change your display name (${u.name})` : undefined}
+          aria-label={
+            isInteractiveSelf
+              ? `Change your display name (${u.name})`
+              : isInteractivePeer
+              ? isFollowed
+                ? `Stop following ${u.name || "collaborator"}`
+                : `Follow ${u.name || "collaborator"}'s cursor`
+              : undefined
+          }
           style={{
             position: "relative",
             width: "32px",
@@ -106,12 +136,18 @@ export default function Collaborators({ provider, onRenameSelf = null }) {
             justifyContent: "center",
             fontSize: "0.75rem",
             fontWeight: "600",
-            cursor: "pointer",
-            border: u?.isLocal ? "2px solid #0f766e" : "2px solid white",
-            boxShadow: "0 2px 4px rgba(0,0,0,0.1)",
+            cursor: isInteractive ? "pointer" : "default",
+            border: u?.isLocal
+              ? "2px solid #0f766e"
+              : isFollowed
+              ? "2px solid #f59e0b"
+              : "2px solid white",
+            boxShadow: isFollowed
+              ? "0 0 0 3px rgba(245, 158, 11, 0.35)"
+              : "0 2px 4px rgba(0,0,0,0.1)",
             transition: "transform 0.2s ease, box-shadow 0.2s ease",
-            transform: hoveredUser === idx ? "scale(1.1)" : "scale(1)",
-            zIndex: hoveredUser === idx || (u?.isLocal && editingSelf) ? 10 : 1
+            transform: hoveredUser === idx || isFollowed ? "scale(1.08)" : "scale(1)",
+            zIndex: hoveredUser === idx || isFollowed || (u?.isLocal && editingSelf) ? 10 : 1
           }}
         >
           {getInitials(u?.name)}
@@ -133,7 +169,16 @@ export default function Collaborators({ provider, onRenameSelf = null }) {
               zIndex: 1000,
               animation: "fadeIn 0.2s ease"
             }}>
-              {u?.name || "Anonymous"}{u?.isLocal ? (onRenameSelf ? " (You · click to rename)" : " (You)") : ""}
+              {u?.name || "Anonymous"}
+              {u?.isLocal
+                ? onRenameSelf
+                  ? " (You · click to rename)"
+                  : " (You)"
+                : onToggleFollowPeer
+                ? isFollowed
+                  ? " · Following (click to stop)"
+                  : " · Click to follow"
+                : ""}
               {/* Triangle pointer */}
               <div style={{
                 position: "absolute",
@@ -181,7 +226,8 @@ export default function Collaborators({ provider, onRenameSelf = null }) {
             </form>
           )}
         </div>
-      ))}
+        )
+      })}
       {typingNames.length > 0 && (
         <span
           className="typing-indicator-pill"
