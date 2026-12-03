@@ -4,7 +4,8 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import { htmlToMarkdown, validateEditorImageFile } from "../utils/exportMarkdown";
 import FindReplaceBar, { findMatchesInDoc } from "../components/FindReplaceBar";
 import DocumentOutline, { extractHeadings, findActiveHeadingPos } from "../components/DocumentOutline";
-import PeerChatPanel from "../components/PeerChatPanel";
+import PeerChatPanel, { isOwnChatMessage } from "../components/PeerChatPanel";
+import { getTabCollaboratorIdentity, updateTabCollaboratorIdentity } from "../components/local_user";
 import EditorStatusBar, { formatSaveStatusLabel } from "../components/EditorStatusBar";
 
 if (typeof global.crypto === "undefined") {
@@ -176,6 +177,82 @@ describe("Phase 6 â€” Rich Text Export, Find & Replace & Image Validation (F41â€
       senderName: "Alice",
       text: "Let us review section 2",
     });
+  });
+
+  test("PeerChatPanel distinguishes same-browser tabs via senderTabId and supports @mention keyboard + Escape", () => {
+    const doc = new Y.Doc();
+    doc.getArray("codraft-peer-chat").push([
+      {
+        id: "m-other",
+        senderId: "shared-user-1",
+        senderTabId: "tab-other",
+        senderName: "Amber Fox",
+        text: "Hey from tab 2",
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: "m-mine",
+        senderId: "shared-user-1",
+        senderTabId: "tab-mine",
+        senderName: "Azure Bear",
+        text: "Reply from tab 1",
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+
+    expect(isOwnChatMessage({ senderId: "shared-user-1", senderTabId: "tab-other" }, "shared-user-1", "tab-mine")).toBe(false);
+    expect(isOwnChatMessage({ senderId: "shared-user-1", senderTabId: "tab-mine" }, "shared-user-1", "tab-mine")).toBe(true);
+    expect(isOwnChatMessage({ senderId: "shared-user-1" }, "shared-user-1", null)).toBe(true);
+
+    const onClose = jest.fn();
+    render(
+      <PeerChatPanel
+        isOpen={true}
+        onClose={onClose}
+        ydoc={doc}
+        senderName="Azure Bear"
+        senderId="shared-user-1"
+        senderTabId="tab-mine"
+        mentionCandidates={[
+          { id: "p1", label: "Amber Fox" },
+          { id: "p2", label: "everyone", isBroadcast: true },
+        ]}
+      />
+    );
+
+    expect(screen.getByText("Amber Fox")).toBeInTheDocument();
+    expect(screen.queryByText("Amber Fox (You)")).not.toBeInTheDocument();
+    expect(screen.getByText("Azure Bear (You)")).toBeInTheDocument();
+
+    const input = screen.getByRole("textbox", { name: /^chat message$/i });
+    fireEvent.change(input, { target: { value: "hi @a" } });
+    expect(screen.getByRole("listbox", { name: /chat mention suggestions/i })).toBeInTheDocument();
+
+    // Pressing Enter while mention menu is open inserts the mention instead of sending partial "@a"
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("hi @Amber Fox ");
+    expect(doc.getArray("codraft-peer-chat").length).toBe(2);
+
+    // Opening mention list again: first Escape dismisses mentions, second Escape closes panel
+    fireEvent.change(input, { target: { value: "hi @e" } });
+    expect(screen.getByRole("listbox", { name: /chat mention suggestions/i })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("listbox", { name: /chat mention suggestions/i })).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test("getTabCollaboratorIdentity generates and preserves tabId across renames", () => {
+    sessionStorage.clear();
+    const initial = getTabCollaboratorIdentity({ docId: "doc-tab-test", isCollabLink: true });
+    expect(initial.tabId).toBeTruthy();
+
+    updateTabCollaboratorIdentity("doc-tab-test", { name: "Renamed Peer", color: "#0f766e" });
+    const afterRename = getTabCollaboratorIdentity({ docId: "doc-tab-test", isCollabLink: true });
+    expect(afterRename.name).toBe("Renamed Peer");
+    expect(afterRename.tabId).toBe(initial.tabId);
   });
 
   test("EditorStatusBar formats auto-save states and triggers retry on failure", () => {

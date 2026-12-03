@@ -195,11 +195,33 @@ function getTabIdentityKey(docId) {
   return `codraft-tab-identity-${docId || "default"}`;
 }
 
-export function updateTabCollaboratorIdentity(docId, identity) {
-  if (!identity?.name) return;
+function readStoredTabIdentity(docId) {
   try {
     if (typeof sessionStorage !== "undefined") {
-      sessionStorage.setItem(getTabIdentityKey(docId), JSON.stringify(identity));
+      const raw = sessionStorage.getItem(getTabIdentityKey(docId));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          return parsed;
+        }
+      }
+    }
+  } catch {
+    // ignore storage read errors
+  }
+  return null;
+}
+
+export function updateTabCollaboratorIdentity(docId, identity) {
+  if (!identity?.name) return;
+  const existing = readStoredTabIdentity(docId);
+  const payload = {
+    ...identity,
+    tabId: identity.tabId || existing?.tabId || generateUuidV4(),
+  };
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem(getTabIdentityKey(docId), JSON.stringify(payload));
     }
   } catch {
     // ignore storage quota errors
@@ -207,19 +229,14 @@ export function updateTabCollaboratorIdentity(docId, identity) {
 }
 
 export function getTabCollaboratorIdentity({ user, docId, isCollabLink = false } = {}) {
-  const key = getTabIdentityKey(docId);
-  try {
-    if (typeof sessionStorage !== "undefined") {
-      const raw = sessionStorage.getItem(key);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed?.name && parsed?.color) {
-          return parsed;
-        }
-      }
+  const existing = readStoredTabIdentity(docId);
+  if (existing?.name && existing?.color) {
+    if (existing.tabId) {
+      return existing;
     }
-  } catch {
-    // ignore storage read errors
+    const upgraded = { ...existing, tabId: generateUuidV4() };
+    updateTabCollaboratorIdentity(docId, upgraded);
+    return upgraded;
   }
 
   const customFullName = String(user?.user_metadata?.full_name || "").trim();
@@ -236,9 +253,13 @@ export function getTabCollaboratorIdentity({ user, docId, isCollabLink = false }
     identity = {
       name: displayName,
       color: pickColorFromString(displayName),
+      tabId: generateUuidV4(),
     };
   } else {
-    identity = generateCollaboratorIdentity();
+    identity = {
+      ...generateCollaboratorIdentity(),
+      tabId: generateUuidV4(),
+    };
   }
 
   updateTabCollaboratorIdentity(docId, identity);

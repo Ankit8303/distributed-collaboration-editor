@@ -1,8 +1,8 @@
 .editor-side-panel {
   position: fixed;
-  top: 108px;
+  top: var(--editor-toolbar-height, 64px);
   right: 0;
-  bottom: 28px;
+  bottom: 0;
   width: min(360px, 100vw);
   background: var(--bg-surface, #ffffff);
   color: var(--text-primary, #0f172a);
@@ -19,6 +19,7 @@
   justify-content: space-between;
   padding: 0.9rem 1rem;
   border-bottom: 1px solid var(--border-default, #e2e8f0);
+  flex-shrink: 0;
 }
 
 .side-panel-title {
@@ -33,12 +34,25 @@
 }
 
 .side-panel-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: transparent;
   border: none;
   color: inherit;
   cursor: pointer;
-  padding: 0.25rem;
+  padding: 0.3rem;
   border-radius: 6px;
+  transition: background 0.15s ease;
+}
+
+.side-panel-close:hover {
+  background: rgba(100, 116, 139, 0.14);
+}
+
+.side-panel-close:focus-visible {
+  outline: 2px solid var(--accent-primary, #0f766e);
+  outline-offset: 2px;
 }
 
 .side-panel-tabs {
@@ -80,6 +94,7 @@
   font-size: 0.8rem;
   color: var(--text-muted, #64748b);
   background: var(--bg-subtle, #f1f5f9);
+  flex-shrink: 0;
 }
 
 .comment-composer {
@@ -134,8 +149,9 @@
   font-size: 0.82rem;
 }
 
-.mention-suggestions button:hover {
-  background: rgba(5, 150, 105, 0.12);
+.mention-suggestions button:hover,
+.mention-suggestions button.active {
+  background: rgba(5, 150, 105, 0.14);
 }
 
 .comment-submit-btn {
@@ -160,6 +176,7 @@
 
 .side-panel-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 0.85rem 1rem;
   display: flex;
@@ -352,6 +369,7 @@
   line-height: 1.4;
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .peer-chat-composer {
@@ -360,6 +378,7 @@
   gap: 0.45rem;
   padding: 0.75rem 0.9rem;
   border-top: 1px solid var(--border-default, #e2e8f0);
+  flex-shrink: 0;
 }
 
 .peer-chat-composer input {
@@ -373,6 +392,43 @@
   font-size: 0.86rem;
 }
 
+.peer-chat-composer input:focus-visible {
+  outline: 2px solid var(--accent-primary, #0f766e);
+  outline-offset: 1px;
+}
+
+.peer-chat-send-btn {
+  align-self: center;
+  height: 34px;
+  padding: 0 0.75rem;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 .peer-chat-mentions {
   margin: 0 0.9rem 0.4rem;
+  max-height: 160px;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+.editor-shell.dark .editor-side-panel {
+  background: var(--bg-surface, #1e293b);
+  color: var(--text-primary, #f8fafc);
+  border-left-color: var(--border-default, #334155);
+}
+
+.editor-shell.dark .peer-chat-msg.own .peer-chat-bubble {
+  background: rgba(20, 184, 166, 0.18);
+  border-color: rgba(20, 184, 166, 0.38);
+}
+
+@media (max-width: 768px) {
+  .editor-side-panel {
+    top: 0;
+    bottom: 0;
+    width: 100vw;
+    border-left: none;
+    z-index: 1050;
+  }
 }

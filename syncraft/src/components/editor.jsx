@@ -38,7 +38,7 @@ import FloatingBubbleMenu from './FloatingBubbleMenu'
 import EditorStatusBar from './EditorStatusBar'
 import CommentsPanel from './CommentsPanel'
 import ActivityFeedPanel from './ActivityFeedPanel'
-import PeerChatPanel from './PeerChatPanel'
+import PeerChatPanel, { isOwnChatMessage } from './PeerChatPanel'
 import DocumentOutline from './DocumentOutline'
 import FindReplaceBar from './FindReplaceBar'
 import { MessageSquare, MessageCircle, Activity, FileCode, Search, ListTree } from 'lucide-react'
@@ -148,6 +148,8 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
   const [dbCollaborators, setDbCollaborators] = useState([])
   const [workspaceMembers, setWorkspaceMembers] = useState([])
   const [awarenessStatesTick, setAwarenessStatesTick] = useState(0)
+  const [toolbarHeight, setToolbarHeight] = useState(64)
+  const toolbarRef = useRef(null)
   const lastSavedTitleRef = useRef("")
   const lastAutoSnapshotTextRef = useRef("")
   const isProgrammaticScrollRef = useRef(0)
@@ -646,7 +648,10 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
           .filter(Boolean)
         const nextIdentity = generateCollaboratorIdentity(activeNames)
         updateTabCollaboratorIdentity(docId, nextIdentity)
-        setCollaboratorIdentity(nextIdentity)
+        setCollaboratorIdentity((prev) => ({
+          ...nextIdentity,
+          tabId: prev?.tabId,
+        }))
       }
     }
 
@@ -662,11 +667,13 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     if (searchParams.get("comments") === "open") {
       setShowComments(true)
       setShowActivity(false)
+      setShowPeerChat(false)
     }
     const handleOpenCommentsEvent = (evt) => {
       if (!evt?.detail?.documentId || evt.detail.documentId === docId) {
         setShowComments(true)
         setShowActivity(false)
+        setShowPeerChat(false)
       }
     }
     window.addEventListener("codraft-open-comments", handleOpenCommentsEvent)
@@ -1051,6 +1058,31 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     }
   }, [ydoc, docId])
 
+  // Keep side panels aligned directly below the sticky toolbar regardless of wrapping
+  useEffect(() => {
+    const el = toolbarRef.current
+    if (!el || typeof window === "undefined") return
+
+    const syncHeight = () => {
+      const next = Math.ceil(el.getBoundingClientRect().height || el.offsetHeight || 64)
+      if (next > 0) {
+        setToolbarHeight((prev) => (prev === next ? prev : next))
+      }
+    }
+
+    syncHeight()
+    let observer = null
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(syncHeight)
+      observer.observe(el)
+    }
+    window.addEventListener("resize", syncHeight)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener("resize", syncHeight)
+    }
+  }, [isInitialLoad, userRole])
+
   // Track unread Peer Chat messages while chat drawer is closed
   useEffect(() => {
     showPeerChatRef.current = showPeerChat
@@ -1067,23 +1099,26 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     const chatArray = ydoc.getArray("codraft-peer-chat")
     seenChatCountRef.current = chatArray.length
 
-    const handleChatUpdate = () => {
+    const handleChatUpdate = (event) => {
       const total = chatArray.length
-      if (showPeerChatRef.current) {
+      if (showPeerChatRef.current || event?.transaction?.origin === DB_LOAD_ORIGIN) {
         seenChatCountRef.current = total
-        setUnreadChatCount(0)
+        if (showPeerChatRef.current) setUnreadChatCount(0)
         return
       }
       const prevSeen = seenChatCountRef.current ?? total
       if (total > prevSeen) {
         const myId = user?.id || "local-user"
+        const myTabId = collaboratorIdentity?.tabId || null
         const allItems = chatArray.toArray()
         const newForeign = allItems
           .slice(prevSeen)
-          .filter((item) => item && item.senderId !== myId).length
+          .filter((item) => item && !isOwnChatMessage(item, myId, myTabId)).length
         if (newForeign > 0) {
           setUnreadChatCount((c) => c + newForeign)
         }
+        seenChatCountRef.current = total
+      } else if (total < prevSeen) {
         seenChatCountRef.current = total
       }
     }
@@ -1092,7 +1127,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     return () => {
       chatArray.unobserve(handleChatUpdate)
     }
-  }, [ydoc, docId, user?.id])
+  }, [ydoc, docId, user?.id, collaboratorIdentity?.tabId])
 
   // Follow-Peer Cursor: track followed collaborator cursor & exit on manual scroll/edit
   const handleToggleFollowPeer = useCallback(
@@ -1182,7 +1217,10 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         color: pickColorFromString(trimmed),
       }
       updateTabCollaboratorIdentity(docId, nextIdentity)
-      setCollaboratorIdentity(nextIdentity)
+      setCollaboratorIdentity((prev) => ({
+        ...nextIdentity,
+        tabId: prev?.tabId,
+      }))
       if (!isCollabLink) {
         updateLocalUser({ data: { full_name: trimmed } })
       }
@@ -2183,10 +2221,13 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     navigate("/")
   }
   return (
-    <div className={`editor-shell ${darkMode ? "dark" : ""}`}>
+    <div
+      className={`editor-shell ${darkMode ? "dark" : ""}`}
+      style={{ "--editor-toolbar-height": `${toolbarHeight}px` }}
+    >
       
 
-      <div className="control-group">
+      <div ref={toolbarRef} className="control-group">
         {/* Desktop Toolbar */}
         <div className="toolbar desktop-toolbar">
           <div className="group">
@@ -2469,6 +2510,8 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
                 setShowPeerChat((prev) => !prev)
                 setShowComments(false)
                 setShowActivity(false)
+                setSlashMenu(null)
+                setMentionMenu(null)
               }}
               className={`icon-button comment-toggle-btn ${showPeerChat ? "active" : ""}`}
               title="Live Peer Chat"
@@ -2503,6 +2546,8 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
                     setShowComments((prev) => !prev)
                     setShowActivity(false)
                     setShowPeerChat(false)
+                    setSlashMenu(null)
+                    setMentionMenu(null)
                   }}
                   className={`icon-button comment-toggle-btn ${showComments ? "active" : ""}`}
                   title="Comments & @Mentions"
@@ -2522,6 +2567,8 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
                     setShowActivity((prev) => !prev)
                     setShowComments(false)
                     setShowPeerChat(false)
+                    setSlashMenu(null)
+                    setMentionMenu(null)
                   }}
                   className={`icon-button ${showActivity ? "active" : ""}`}
                   title="Document Activity Feed"
@@ -2715,6 +2762,8 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
                     setShowPeerChat(true)
                     setShowComments(false)
                     setShowActivity(false)
+                    setSlashMenu(null)
+                    setMentionMenu(null)
                     setMobileMenuOpen(false)
                   }}
                   className="mobile-menu-button"
@@ -3014,6 +3063,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         senderName={collaboratorIdentity.name || user?.email || "Collaborator"}
         senderColor={collaboratorIdentity.color || "#0f766e"}
         senderId={user?.id || "local-user"}
+        senderTabId={collaboratorIdentity.tabId || null}
         mentionCandidates={mentionCandidates}
       />
       <div className="alert-container">
