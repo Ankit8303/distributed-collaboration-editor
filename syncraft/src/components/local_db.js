@@ -1,6 +1,7 @@
 const DB_STORAGE_KEY = "codraft-local-db-v1";
 const STORAGE_BUCKETS_KEY = "codraft-local-storage-v1";
 const USERS_STORAGE_KEY = "codraft-simple-users";
+const SESSION_STORAGE_KEY = "codraft-simple-session";
 
 function generateId() {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -90,7 +91,9 @@ function applyModifiers(rows, state) {
     });
   }
 
-  if (typeof state.limitCount === "number") {
+  if (state.rangeFrom !== null && state.rangeTo !== null) {
+    result = result.slice(state.rangeFrom, state.rangeTo + 1);
+  } else if (typeof state.limitCount === "number") {
     result = result.slice(0, state.limitCount);
   }
 
@@ -105,6 +108,8 @@ function createQueryBuilder(tableName) {
     filters: [],
     orderBy: null,
     limitCount: null,
+    rangeFrom: null,
+    rangeTo: null,
     expectSingle: null,
   };
 
@@ -114,7 +119,25 @@ function createQueryBuilder(tableName) {
     const nowIso = new Date().toISOString();
 
     if (state.action === "insert") {
-      const items = (Array.isArray(state.payload) ? state.payload : [state.payload]).map((item) => ({
+      const rawItems = Array.isArray(state.payload) ? state.payload : [state.payload];
+      if (tableName === "collaborators") {
+        for (const item of rawItems) {
+          if (
+            rows.some(
+              (r) => r.document_id === item.document_id && r.user_id === item.user_id
+            )
+          ) {
+            return {
+              data: null,
+              error: {
+                code: "23505",
+                message: "duplicate key value violates unique constraint",
+              },
+            };
+          }
+        }
+      }
+      const items = rawItems.map((item) => ({
         id: item.id || generateId(),
         created_at: item.created_at || nowIso,
         updated_at: item.updated_at || nowIso,
@@ -122,6 +145,7 @@ function createQueryBuilder(tableName) {
       }));
       db[tableName] = [...rows, ...items];
       saveDb(db);
+      items.forEach((row) => emitTableChange(tableName, "INSERT", row, null));
       return formatResult(items);
     }
 
@@ -139,13 +163,14 @@ function createQueryBuilder(tableName) {
           conflictCols.every((col) => existing?.[col] === rawItem?.[col])
         );
         if (idx !== -1) {
+          const prevRow = nextRows[idx];
           const updated = {
-            ...nextRows[idx],
+            ...prevRow,
             ...rawItem,
             updated_at: rawItem.updated_at || nowIso,
           };
           nextRows[idx] = updated;
-          resultItems.push(updated);
+          resultItems.push({ row: updated, event: "UPDATE", prev: prevRow });
         } else {
           const created = {
             id: rawItem.id || generateId(),
@@ -154,28 +179,30 @@ function createQueryBuilder(tableName) {
             ...rawItem,
           };
           nextRows.push(created);
-          resultItems.push(created);
+          resultItems.push({ row: created, event: "INSERT", prev: null });
         }
       }
 
       db[tableName] = nextRows;
       saveDb(db);
-      return formatResult(resultItems);
+      resultItems.forEach(({ row, event, prev }) => emitTableChange(tableName, event, row, prev));
+      return formatResult(resultItems.map((entry) => entry.row));
     }
 
     if (state.action === "update") {
-      const updatedRows = [];
+      const updatedPairs = [];
       const nextRows = rows.map((row) => {
         if (state.filters.every((f) => matchesFilter(row, f))) {
           const updated = { ...row, ...state.payload, updated_at: nowIso };
-          updatedRows.push(updated);
+          updatedPairs.push({ prev: row, next: updated });
           return updated;
         }
         return row;
       });
       db[tableName] = nextRows;
       saveDb(db);
-      return formatResult(updatedRows);
+      updatedPairs.forEach(({ next, prev }) => emitTableChange(tableName, "UPDATE", next, prev));
+      return formatResult(updatedPairs.map((pair) => pair.next));
     }
 
     if (state.action === "delete") {
@@ -187,6 +214,7 @@ function createQueryBuilder(tableName) {
       });
       db[tableName] = remaining;
       saveDb(db);
+      deletedRows.forEach((row) => emitTableChange(tableName, "DELETE", null, row));
       return formatResult(deletedRows);
     }
 
@@ -274,6 +302,11 @@ function createQueryBuilder(tableName) {
       state.limitCount = count;
       return builder;
     },
+    range(from, to) {
+      state.rangeFrom = Number(from) || 0;
+      state.rangeTo = Number(to);
+      return builder;
+    },
     single() {
       state.expectSingle = "single";
       return Promise.resolve().then(execute);
@@ -308,6 +341,60 @@ function readFileAsDataUrl(file) {
 
 const activeChannels = new Set();
 
+function matchesChannelFilter(filterStr, row) {
+  if (!filterStr || !row) return true;
+  const match = String(filterStr).match(/^([^=]+)=eq\.(.+)$/);
+  if (!match) return true;
+  const [, col, expected] = match;
+  return String(row[col] ?? "") === String(expected);
+}
+
+function emitTableChange(tableName, eventType, newRow, oldRow, fromBroadcast = false) {
+  const targetRow = newRow || oldRow;
+  activeChannels.forEach((ch) => {
+    if (!ch._listeners) return;
+    ch._listeners.forEach((listener) => {
+      if (listener.table && listener.table !== tableName) return;
+      if (listener.event && listener.event !== "*" && listener.event !== eventType) return;
+      if (!matchesChannelFilter(listener.filter, targetRow)) return;
+      try {
+        listener.callback({
+          eventType,
+          table: tableName,
+          new: newRow || null,
+          old: oldRow || null,
+        });
+      } catch {
+        // ignore listener callback errors
+      }
+    });
+  });
+
+  if (!fromBroadcast && typeof BroadcastChannel !== "undefined") {
+    try {
+      const bc = new BroadcastChannel("codraft-local-db");
+      bc.postMessage({ tableName, eventType, newRow, oldRow });
+      bc.close();
+    } catch {
+      // ignore BroadcastChannel errors
+    }
+  }
+}
+
+if (typeof BroadcastChannel !== "undefined") {
+  try {
+    const listenerChannel = new BroadcastChannel("codraft-local-db");
+    listenerChannel.onmessage = (event) => {
+      const { tableName, eventType, newRow, oldRow } = event?.data || {};
+      if (tableName) {
+        emitTableChange(tableName, eventType, newRow, oldRow, true);
+      }
+    };
+  } catch {
+    // ignore BroadcastChannel errors
+  }
+}
+
 export const localDb = {
   from(tableName) {
     return createQueryBuilder(tableName);
@@ -316,12 +403,47 @@ export const localDb = {
   async rpc(fnName, params = {}) {
     const db = loadDb();
     if (fnName === "get_user_by_email") {
-      const target = String(params.user_email || params.email || "").trim().toLowerCase();
+      const rawEmail = params.p_email ?? params.user_email ?? params.email ?? "";
+      const target = String(rawEmail).trim().toLowerCase();
+      const scalarMode = params.user_email !== undefined && params.p_email === undefined;
+
       const profiles = getTable(db, "profiles");
       const localUsers = readStore(USERS_STORAGE_KEY, []);
-      const match =
+      let match =
         profiles.find((p) => String(p.email || "").toLowerCase() === target) ||
-        localUsers.find((u) => String(u.email || "").toLowerCase() === target);
+        localUsers.find((u) => String(u.email || "").toLowerCase() === target) ||
+        null;
+
+      if (!match && target) {
+        const apiUrl = String(process.env.REACT_APP_API_URL || "").replace(/\/+$/, "");
+        const session = readStore(SESSION_STORAGE_KEY, null);
+        if (apiUrl && typeof fetch === "function" && session?.access_token) {
+          try {
+            const res = await fetch(
+              `${apiUrl}/api/users/lookup?email=${encodeURIComponent(target)}`,
+              { headers: { Authorization: `Bearer ${session.access_token}` } }
+            );
+            if (res.ok) {
+              const json = await res.json().catch(() => ({}));
+              if (json?.user?.id) {
+                match = {
+                  id: json.user.id,
+                  email: json.user.email,
+                  full_name: json.user.user_metadata?.full_name || "",
+                  avatar_url: json.user.user_metadata?.avatar_url || "",
+                };
+              }
+            }
+          } catch {
+            // ignore network lookup fallback errors
+          }
+        }
+      }
+
+      if (scalarMode) {
+        return { data: match ? match.id : null, error: null };
+      }
+
       if (!match) return { data: [], error: null };
       return {
         data: [
@@ -337,11 +459,14 @@ export const localDb = {
     }
 
     if (fnName === "get_document_collaborators") {
-      const docId = params.p_document_id || params.doc_id || params.document_id;
+      const docId = params.p_document_id || params.p_doc_id || params.doc_id || params.document_id;
       const collabs = getTable(db, "collaborators").filter((c) => c.document_id === docId);
       const profiles = getTable(db, "profiles");
+      const localUsers = readStore(USERS_STORAGE_KEY, []);
       const rows = collabs.map((c) => {
-        const profile = profiles.find((p) => p.id === c.user_id);
+        const profile =
+          profiles.find((p) => p.id === c.user_id) ||
+          localUsers.find((u) => u.id === c.user_id);
         return {
           ...c,
           email: profile?.email || c.email || "",
@@ -354,25 +479,48 @@ export const localDb = {
 
     if (fnName === "accept_document_invitation") {
       const token = params.p_token || params.token;
-      const userId = params.p_user_id || params.user_id;
-      const invites = getTable(db, "invitations");
-      const invite = invites.find((i) => i.token === token && !i.revoked_at);
-      if (!invite) {
-        return { data: null, error: { message: "Invitation not found or expired." } };
+      const session = readStore(SESSION_STORAGE_KEY, null);
+      const userId = params.p_user_id || params.user_id || session?.user?.id;
+      if (!userId) {
+        return { data: { ok: false, error: "Sign in required to accept invitation." }, error: null };
       }
+
+      const docInvites = getTable(db, "document_invitations");
+      const legacyInvites = getTable(db, "invitations");
+      const invite =
+        docInvites.find((i) => i.token === token && !i.revoked_at) ||
+        legacyInvites.find((i) => i.token === token && !i.revoked_at);
+
+      if (!invite) {
+        return {
+          data: { ok: false, error: "Invitation link is invalid, expired, or revoked." },
+          error: null,
+        };
+      }
+      if (invite.expires_at && Date.parse(invite.expires_at) <= Date.now()) {
+        return {
+          data: { ok: false, error: "Invitation link has expired." },
+          error: null,
+        };
+      }
+
       const collabs = getTable(db, "collaborators");
       if (!collabs.some((c) => c.document_id === invite.document_id && c.user_id === userId)) {
-        collabs.push({
+        const newCollab = {
           id: generateId(),
           document_id: invite.document_id,
           user_id: userId,
           role: invite.role || "editor",
           created_at: new Date().toISOString(),
-        });
-        db.collaborators = collabs;
+        };
+        db.collaborators = [...collabs, newCollab];
         saveDb(db);
+        emitTableChange("collaborators", "INSERT", newCollab, null);
       }
-      return { data: { document_id: invite.document_id, role: invite.role || "editor" }, error: null };
+      return {
+        data: { ok: true, document_id: invite.document_id, role: invite.role || "editor" },
+        error: null,
+      };
     }
 
     return { data: null, error: null };
@@ -401,7 +549,16 @@ export const localDb = {
   channel(name) {
     const ch = {
       name,
-      on() {
+      _listeners: [],
+      on(type, config, callback) {
+        if (type === "postgres_changes" && typeof callback === "function") {
+          ch._listeners.push({
+            event: config?.event || "*",
+            table: config?.table || null,
+            filter: config?.filter || null,
+            callback,
+          });
+        }
         return ch;
       },
       subscribe() {

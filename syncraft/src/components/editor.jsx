@@ -73,6 +73,15 @@ function stringToColor(str) {
   return color
 }
 
+function uint8ToBase64(bytes) {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 const Tiptap = ({ docId, user, isPublicGuest = false }) => {
   const renderCountRef = useRef(0)
   renderCountRef.current++
@@ -192,26 +201,44 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
       },
       preserveConnection: true,
       maxReconnectTimeout: 2000,
-      onAuthenticationFailed: ({ reason }) => {
+      onAuthenticationFailed: async ({ reason }) => {
         console.error("WebSocket authentication failed:", reason)
         setConnectionStatus("disconnected")
-        showAlert("WebSocket permission denied or session expired.", "error")
+        setIsReconnecting(false)
+        const { data } = await supabase.auth.getSession()
+        if (data?.session?.access_token?.startsWith("local.browser.")) {
+          showAlert("Local-only session could not authenticate with server. Please sign out and sign in again to sync live.", "error", 6000)
+        } else {
+          showAlert("WebSocket permission denied or session expired.", "error")
+        }
+      },
+      onConnect: () => {
+        setConnectionStatus("connected")
+        setIsReconnecting(false)
+      },
+      onAuthenticated: () => {
+        setConnectionStatus("connected")
+        setIsReconnecting(false)
       },
       onStatus: ({ status }) => {
         console.log('Connection status:', status)
         setConnectionStatus(status)
         if (status === 'connecting') {
           setIsReconnecting(true)
-        } else if (status === 'connected') {
+        } else if (status === 'connected' || status === 'disconnected') {
           setIsReconnecting(false)
         }
       },
-      onSynced: () => {
+      onSynced: (payload) => {
+        const synced = typeof payload === "boolean" ? payload : Boolean(payload?.state ?? true)
         setConnectionStatus("connected")
+        setProviderSynced(synced)
         setIsReconnecting(false)
+        setIsInitialLoad(false)
       },
       onDisconnect: () => {
         setConnectionStatus("disconnected")
+        setIsReconnecting(false)
         console.log('Disconnected - will auto-reconnect')
       }
     })
@@ -227,7 +254,8 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
   useEffect(() => {
     if (!provider) return
 
-    const handleSync = (synced) => {
+    const handleSync = (payload) => {
+      const synced = typeof payload === "boolean" ? payload : Boolean(payload?.state ?? true)
       console.log("🔄 Provider synced:", synced)
       setProviderSynced(synced)
 
@@ -238,13 +266,33 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
 
       // ✅ Clear reconnecting state
       if (synced) {
+        setConnectionStatus("connected")
         setIsReconnecting(false)
       }
     }
 
+    const handleWsStatus = ({ status }) => {
+      setConnectionStatus(status)
+      if (status === 'connecting') {
+        setIsReconnecting(true)
+      } else if (status === 'connected' || status === 'disconnected') {
+        setIsReconnecting(false)
+      }
+    }
+
+    const wsProvider = provider.configuration?.websocketProvider
+    wsProvider?.on?.('status', handleWsStatus)
     provider.on('synced', handleSync)
 
-    // Check if already synced
+    // Check if already connected / synced
+    const currentWsStatus = wsProvider?.status || provider.status
+    if (currentWsStatus === 'connected') {
+      setConnectionStatus("connected")
+      setIsReconnecting(false)
+    } else if (currentWsStatus === 'disconnected') {
+      setConnectionStatus("disconnected")
+      setIsReconnecting(false)
+    }
     if (provider.isSynced) {
       setProviderSynced(true)
       setIsInitialLoad(false)
@@ -258,6 +306,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
 
     return () => {
       clearTimeout(syncFallbackTimer)
+      wsProvider?.off?.('status', handleWsStatus)
       provider.off('synced', handleSync)
     }
   }, [provider, isInitialLoad])
@@ -838,7 +887,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
       }
 
       const update = Y.encodeStateAsUpdate(ydoc)
-      const base64 = btoa(String.fromCharCode(...update))
+      const base64 = uint8ToBase64(update)
 
       const { error } = await supabase
         .from("documents")
@@ -868,7 +917,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
   ) {
     try {
       const update = Y.encodeStateAsUpdate(ydoc)
-      const base64 = btoa(String.fromCharCode(...update))
+      const base64 = uint8ToBase64(update)
       const resolvedAuthorEmail = authorEmail || user?.email || null
 
       let { error } = await supabase
@@ -1066,7 +1115,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
       // 📝 3) (Optional but recommended) persist new state to `documents` table
       try {
         const newUpdate = Y.encodeStateAsUpdate(ydoc)
-        const newBase64 = btoa(String.fromCharCode(...newUpdate))
+        const newBase64 = uint8ToBase64(newUpdate)
 
         await supabase
           .from("documents")
@@ -1107,7 +1156,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
       console.log(`📝 Title updated to: ${newTitle}`)
 
       const update = Y.encodeStateAsUpdate(ydoc)
-      const base64 = btoa(String.fromCharCode(...update))
+      const base64 = uint8ToBase64(update)
 
       const { error: contentError } = await supabase
         .from("documents")

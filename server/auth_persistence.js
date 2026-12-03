@@ -1,7 +1,18 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defaultLocalAuthStore } from "./local_auth.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_LOCAL_DOCS_DIR = path.join(__dirname, "data", "docs");
 
 export const DEMO_DOC_IDS = new Set(["syncdraft-demo-doc", "codraft-demo-doc"]);
 const DEFAULT_FETCH_TIMEOUT_MS = 5000;
+
+function getLocalDocPath(documentName, docsDir = DEFAULT_LOCAL_DOCS_DIR) {
+  const safeName = Buffer.from(String(documentName || ""), "utf8").toString("base64url");
+  return path.join(docsDir, `${safeName}.bin`);
+}
 
 function buildSupabaseHeaders(supabaseKey, bearerToken) {
   return {
@@ -138,8 +149,23 @@ export async function loadDocumentContent({
   supabaseKey,
   token,
   fetchImpl = fetch,
+  localDocsDir = DEFAULT_LOCAL_DOCS_DIR,
 }) {
-  if (!supabaseUrl || !supabaseKey || DEMO_DOC_IDS.has(documentName)) {
+  if (DEMO_DOC_IDS.has(documentName)) {
+    return null;
+  }
+
+  if (typeof token === "string" && token.startsWith("local.")) {
+    const filePath = getLocalDocPath(documentName, localDocsDir);
+    if (!fs.existsSync(filePath)) return null;
+    try {
+      return new Uint8Array(fs.readFileSync(filePath));
+    } catch {
+      return null;
+    }
+  }
+
+  if (!supabaseUrl || !supabaseKey) {
     return null;
   }
 
@@ -164,8 +190,23 @@ export async function storeDocumentContent({
   supabaseKey,
   token,
   fetchImpl = fetch,
+  localDocsDir = DEFAULT_LOCAL_DOCS_DIR,
 }) {
-  if (!supabaseUrl || !supabaseKey || !token || DEMO_DOC_IDS.has(documentName)) {
+  if (!token || DEMO_DOC_IDS.has(documentName)) {
+    return false;
+  }
+
+  if (typeof token === "string" && token.startsWith("local.")) {
+    try {
+      fs.mkdirSync(localDocsDir, { recursive: true });
+      fs.writeFileSync(getLocalDocPath(documentName, localDocsDir), Buffer.from(updateUint8Array));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  if (!supabaseUrl || !supabaseKey) {
     return false;
   }
 

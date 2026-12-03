@@ -229,11 +229,19 @@ export function createLocalAuthStore({
     return toPublicUser(record);
   }
 
+  function findUserByEmail(email) {
+    const normalized = normalizeEmail(email);
+    if (!normalized) return null;
+    const record = readUsers().find((u) => normalizeEmail(u.email) === normalized);
+    return record ? toPublicUser(record) : null;
+  }
+
   return {
     signupUser,
     loginUser,
     verifyLocalToken,
     updateUser,
+    findUserByEmail,
   };
 }
 

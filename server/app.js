@@ -16,6 +16,7 @@ const KNOWN_ROUTES = new Set([
   "/api/auth/login",
   "/api/auth/session",
   "/api/auth/update-user",
+  "/api/users/lookup",
 ]);
 
 function escapeHtml(value) {
@@ -192,13 +193,32 @@ export function createHttpApp({
     }
   });
 
+  app.get("/api/users/lookup", async (req, res) => {
+    const authHeader = req.headers.authorization || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!token) {
+      return sendError(res, 401, "UNAUTHORIZED", "Authentication required.");
+    }
+    try {
+      await verifyUserToken({ token, supabaseUrl, supabaseKey, fetchImpl, localAuthStore });
+    } catch (authErr) {
+      return sendError(res, 401, "UNAUTHORIZED", authErr.message || "Unauthorized");
+    }
+    const email = String(req.query.email || "").trim().toLowerCase();
+    if (!email) {
+      return sendError(res, 400, "VALIDATION_ERROR", "Email query parameter is required.");
+    }
+    const user = localAuthStore.findUserByEmail(email);
+    return res.json({ user: user || null });
+  });
+
   app.post("/api/send-invite", inviteLimiter, async (req, res) => {
     // Require authenticated user when Supabase auth is configured
     if (supabaseUrl && supabaseKey) {
       const authHeader = req.headers.authorization || "";
       const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
       try {
-        await verifyUserToken({ token, supabaseUrl, supabaseKey, fetchImpl });
+        await verifyUserToken({ token, supabaseUrl, supabaseKey, fetchImpl, localAuthStore });
       } catch (authErr) {
         req.log.warn("invite_auth_failed", { reason: authErr.message });
         return sendError(res, 401, "UNAUTHORIZED", "Authentication required to send invites.");

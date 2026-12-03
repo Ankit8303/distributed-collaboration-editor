@@ -7,7 +7,13 @@ import http from "node:http";
 import { PassThrough } from "node:stream";
 import { createHttpApp } from "../app.js";
 import { createLocalAuthStore } from "../local_auth.js";
-import { verifyDocumentAccess, verifyUserToken } from "../auth_persistence.js";
+import {
+  loadDocumentContent,
+  storeDocumentContent,
+  verifyDocumentAccess,
+  verifyUserToken,
+} from "../auth_persistence.js";
+import * as Y from "yjs";
 
 async function invokeApp(app, { method = "GET", path: reqPath = "/", headers = {}, body = null } = {}) {
   const socket = new PassThrough();
@@ -133,4 +139,42 @@ test("Local auth signup, duplicate check, login, session, and token verification
   });
   assert.equal(access.allowed, true);
   assert.equal(access.readOnly, false);
+
+  // User lookup requires auth and resolves registered user by email
+  const unauthLookup = await invokeApp(app, {
+    method: "GET",
+    path: "/api/users/lookup?email=ashwani@example.com",
+  });
+  assert.equal(unauthLookup.status, 401);
+
+  const lookupRes = await invokeApp(app, {
+    method: "GET",
+    path: "/api/users/lookup?email=ASHWANI@example.com",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(lookupRes.status, 200);
+  assert.equal(lookupRes.body.user.email, "ashwani@example.com");
+
+  // Local-auth token persists and loads Yjs document state locally
+  const ydoc = new Y.Doc();
+  ydoc.getText("content").insert(0, "Synced local-auth content");
+  const update = Y.encodeStateAsUpdate(ydoc);
+  const docsDir = path.join(tmpDir, "docs");
+  const saved = await storeDocumentContent({
+    documentName: "doc-123",
+    updateUint8Array: update,
+    token,
+    localDocsDir: docsDir,
+  });
+  assert.equal(saved, true);
+
+  const loaded = await loadDocumentContent({
+    documentName: "doc-123",
+    token,
+    localDocsDir: docsDir,
+  });
+  assert.ok(loaded instanceof Uint8Array);
+  const loadedDoc = new Y.Doc();
+  Y.applyUpdate(loadedDoc, loaded);
+  assert.equal(loadedDoc.getText("content").toString(), "Synced local-auth content");
 });

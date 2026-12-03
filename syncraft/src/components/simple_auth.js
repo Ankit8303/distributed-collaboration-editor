@@ -1,6 +1,6 @@
 const SESSION_STORAGE_KEY = "codraft-simple-session";
 const USERS_STORAGE_KEY = "codraft-simple-users";
-const API_TIMEOUT_MS = 2500;
+const API_TIMEOUT_MS = 5000;
 
 const authListeners = new Set();
 
@@ -254,6 +254,27 @@ export const simpleAuth = {
         data: { user: null, session: null },
         error: { message: "Invalid email or password." },
       };
+    }
+
+    // If user originally signed up offline while the backend was unreachable,
+    // sync their account to the server now so WebSocket live sync gets a signed token.
+    if (apiAttempted) {
+      try {
+        const syncRes = await callAuthApi("/api/auth/signup", {
+          method: "POST",
+          body: {
+            email: normalizedEmail,
+            password,
+            fullName: record.full_name || normalizedEmail.split("@")[0],
+          },
+        });
+        if (syncRes.ok && syncRes.json?.session) {
+          saveSession(syncRes.json.session, "SIGNED_IN");
+          return { data: syncRes.json, error: null };
+        }
+      } catch {
+        // Ignore and continue with local session
+      }
     }
 
     const user = toPublicUser(record);
