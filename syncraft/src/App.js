@@ -84,13 +84,13 @@ function App() {
       {/* Editor */}
       <Route
         path="/documents/:userId/:docId"
-        element={<EditorWrapper user={activeUser} />}
+        element={<EditorWrapper user={activeUser} isCollabLink={false} />}
       />
 
       {/* Direct shareable collaboration link */}
       <Route
         path="/collab/:docId"
-        element={<EditorWrapper user={activeUser} />}
+        element={<EditorWrapper user={activeUser} isCollabLink={true} />}
       />
       <Route
         path="/invite/:token"
@@ -119,10 +119,10 @@ function App() {
   )
 }
 
-function EditorWrapper({ user }) {
+function EditorWrapper({ user, isCollabLink = false }) {
   const { docId } = useParams()
   if (!user) return <SyncraftLoader message="Loading Editor" />
-  return <Tiptap docId={docId} user={user} />
+  return <Tiptap docId={docId} user={user} isCollabLink={isCollabLink} />
 }
 
 export default App

@@ -42,8 +42,13 @@ import { getTemplateById } from '../utils/templates'
 import { htmlToMarkdown, validateEditorImageFile } from '../utils/exportMarkdown'
 import { logDocumentActivity } from '../utils/activity'
 import { getInitialDarkMode, setThemeMode } from '../utils/theme'
-import { useNavigate } from "react-router-dom"
+import { useNavigate, useSearchParams } from "react-router-dom"
 import { supabase } from "./supabase_client"
+import {
+  generateCollaboratorIdentity,
+  getTabCollaboratorIdentity,
+  updateTabCollaboratorIdentity,
+} from "./local_user"
 import { saveAs } from "file-saver"
 import htmlDocx from "html-docx-js/dist/html-docx"
 import jsPDF from "jspdf"
@@ -65,26 +70,16 @@ import VersionHistoryModal, { shouldCreateAutoSnapshot } from "./VersionHistoryM
 import AlertToast from './AlertToast'
 import './AlertToast.css'
 
-// ✅ Move outside component to prevent recreation
-function stringToColor(str) {
-  let hash = 0
-  for (let i = 0; i < str.length; i++) {
-    hash = str.charCodeAt(i) + ((hash << 5) - hash)
-  }
-  let color = '#'
-  for (let i = 0; i < 3; i++) {
-    const value = (hash >> (i * 8)) & 0xff
-    color += ('00' + value.toString(16)).slice(-2)
-  }
-  return color
-}
-
-const Tiptap = ({ docId, user, isPublicGuest = false }) => {
+const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) => {
   const renderCountRef = useRef(0)
   renderCountRef.current++
   console.log("🌀 Tiptap render count:", renderCountRef.current, "for docId:", docId, "user:", user?.email)
 
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const [collaboratorIdentity, setCollaboratorIdentity] = useState(() =>
+    getTabCollaboratorIdentity({ user, docId, isCollabLink })
+  )
   const [showDownloadMenu, setShowDownloadMenu] = useState(false)
   const [showRenameModal, setShowRenameModal] = useState(false)
   const [currentTitle, setCurrentTitle] = useState("")
@@ -364,6 +359,10 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
       if (data?.title) {
         setCurrentTitle(data.title)
         lastSavedTitleRef.current = data.title
+        const metaMap = ydoc.getMap("codraft-meta")
+        if (!metaMap.get("title")) {
+          metaMap.set("title", data.title)
+        }
       }
 
       if (data?.content) {
@@ -415,15 +414,75 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
       .catch(() => {})
   }, [docId, user?.id])
 
+  // Sync shared document metadata (title, public view-only flag, revoked invite IDs) over Yjs
+  useEffect(() => {
+    if (!ydoc || !docId) return
+    const metaMap = ydoc.getMap("codraft-meta")
+
+    const applyMeta = () => {
+      const remoteTitle = metaMap.get("title")
+      if (typeof remoteTitle === "string" && remoteTitle.trim()) {
+        setCurrentTitle((prev) => (prev === remoteTitle ? prev : remoteTitle))
+        lastSavedTitleRef.current = remoteTitle
+      }
+
+      let inviteGrant = null
+      try {
+        const rawGrant = sessionStorage.getItem(`codraft-invite-grant-${docId}`)
+        inviteGrant = rawGrant ? JSON.parse(rawGrant) : null
+      } catch {
+        inviteGrant = null
+      }
+
+      const revokedIds = metaMap.get("revokedInviteIds")
+      if (inviteGrant?.tokenId && Array.isArray(revokedIds) && revokedIds.includes(inviteGrant.tokenId)) {
+        setUserRole("viewer")
+        showAlert("This invite link was revoked by the document owner.", "error", 5000)
+        return
+      }
+
+      const isPublicViewOnly = metaMap.get("isPublicViewOnly")
+      const modeParam = searchParams.get("mode")
+      const roleParam = searchParams.get("role")
+      if (isPublicViewOnly === true && inviteGrant?.role !== "editor" && roleParam !== "editor") {
+        setUserRole((prev) => (prev === "owner" ? prev : "viewer"))
+      } else if (
+        isPublicViewOnly === false &&
+        modeParam !== "view" &&
+        roleParam !== "viewer" &&
+        inviteGrant?.role !== "viewer"
+      ) {
+        setUserRole((prev) => (prev === "viewer" ? "editor" : prev))
+      }
+    }
+
+    applyMeta()
+    metaMap.observe(applyMeta)
+    return () => {
+      metaMap.unobserve(applyMeta)
+    }
+  }, [ydoc, docId, searchParams])
+
   // Fetch user role
   useEffect(() => {
     const fetchUserRole = async () => {
-      if (isPublicGuest || user?.id === "public-guest") {
+      const modeParam = searchParams.get("mode")
+      const roleParam = searchParams.get("role")
+
+      if (isPublicGuest || user?.id === "public-guest" || modeParam === "view" || roleParam === "viewer") {
         setUserRole("viewer")
         return
       }
       if (!user?.id || !docId) return
       console.log("Fetching role for user:", user.id, "and doc:", docId)
+
+      let inviteGrant = null
+      try {
+        const rawGrant = sessionStorage.getItem(`codraft-invite-grant-${docId}`)
+        inviteGrant = rawGrant ? JSON.parse(rawGrant) : null
+      } catch {
+        inviteGrant = null
+      }
 
       const { data: docData, error: docError } = await supabase
         .from("documents")
@@ -438,6 +497,19 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
 
       if (docData?.owner_id === user.id) {
         setUserRole("owner")
+        if (ydoc && typeof docData.is_public === "boolean") {
+          ydoc.getMap("codraft-meta").set("isPublicViewOnly", docData.is_public)
+        }
+        return
+      }
+
+      if (inviteGrant?.role === "viewer" || inviteGrant?.role === "editor") {
+        setUserRole(inviteGrant.role)
+        return
+      }
+
+      if (roleParam === "editor") {
+        setUserRole("editor")
         return
       }
 
@@ -448,17 +520,15 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
         .eq("user_id", user.id)
         .single()
 
-      console.log("collabData:", collabData)
-      console.log("collabError:", collabError)
-
       if (collabError && collabError.code !== "PGRST116") {
         console.error("Error fetching collaborator role:", collabError)
         return
       }
 
+      const metaPublic = ydoc?.getMap("codraft-meta")?.get("isPublicViewOnly")
       if (collabData?.role === "editor") {
         setUserRole("editor")
-      } else if (collabData?.role === "viewer" || docData?.is_public) {
+      } else if (collabData?.role === "viewer" || docData?.is_public || metaPublic === true) {
         setUserRole("viewer")
       } else {
         setUserRole("editor")
@@ -466,7 +536,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
     }
 
     fetchUserRole()
-  }, [docId, user?.id, isPublicGuest])
+  }, [docId, user?.id, isPublicGuest, searchParams, ydoc])
 
   console.log("User Role:", userRole)
 
@@ -474,11 +544,49 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
   const isEditor = userRole === "editor"
   const isViewer = userRole === "viewer"
 
+  useEffect(() => {
+    setCollaboratorIdentity(getTabCollaboratorIdentity({ user, docId, isCollabLink }))
+  }, [docId, isCollabLink, user])
+
   // ✅ Memoize user info to prevent extensions from recreating
   const userInfo = useMemo(() => ({
-    name: user?.email || "Anonymous",
-    color: stringToColor(user?.email || "anon")
-  }), [user?.email])
+    name: collaboratorIdentity.name || "Collaborator",
+    color: collaboratorIdentity.color || "#0f766e",
+  }), [collaboratorIdentity.name, collaboratorIdentity.color])
+
+  // Ensure every connected peer has a unique collaborator name (auto-resolve collisions)
+  useEffect(() => {
+    if (!provider?.awareness) return
+
+    provider.awareness.setLocalStateField("user", userInfo)
+
+    const resolveNameCollision = () => {
+      const localClientId = provider.awareness.clientID
+      const entries = Array.from(provider.awareness.getStates().entries())
+      const currentNameLower = userInfo.name.trim().toLowerCase()
+      const collidingPeer = entries.find(
+        ([clientId, state]) =>
+          clientId !== localClientId &&
+          state?.user?.name &&
+          state.user.name.trim().toLowerCase() === currentNameLower
+      )
+
+      if (collidingPeer && localClientId > collidingPeer[0]) {
+        const activeNames = entries
+          .map(([, state]) => state?.user?.name)
+          .filter(Boolean)
+        const nextIdentity = generateCollaboratorIdentity(activeNames)
+        updateTabCollaboratorIdentity(docId, nextIdentity)
+        setCollaboratorIdentity(nextIdentity)
+      }
+    }
+
+    resolveNameCollision()
+    provider.awareness.on("change", resolveNameCollision)
+    return () => {
+      provider.awareness.off("change", resolveNameCollision)
+    }
+  }, [provider, userInfo, docId])
 
   // ✅ Memoize extensions - will only recreate if dependencies change
   const extensions = useMemo(() => {
@@ -772,6 +880,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
       showAlert("Failed to update title", "error")
     } else {
       lastSavedTitleRef.current = trimmed
+      ydoc?.getMap("codraft-meta")?.set("title", trimmed)
       showAlert("Title updated", "success", 2000)
     }
   }
@@ -1169,6 +1278,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
       }
 
       console.log(`📝 Title updated to: ${newTitle}`)
+      ydoc?.getMap("codraft-meta")?.set("title", newTitle)
 
       const update = Y.encodeStateAsUpdate(ydoc)
       const base64 = uint8ToBase64(update)
@@ -1644,7 +1754,20 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
               <InviteCollaborator
                 documentId={docId}
                 documentTitle={currentTitle}
-                inviterEmail={user?.email}
+                inviterEmail={collaboratorIdentity.name || user?.email}
+                onPublicChange={(nextPublic) => {
+                  ydoc?.getMap("codraft-meta")?.set("isPublicViewOnly", nextPublic)
+                }}
+                onRevokeInviteToken={(tokenId) => {
+                  if (!ydoc || !tokenId) return
+                  const meta = ydoc.getMap("codraft-meta")
+                  const existing = Array.isArray(meta.get("revokedInviteIds"))
+                    ? meta.get("revokedInviteIds")
+                    : []
+                  if (!existing.includes(tokenId)) {
+                    meta.set("revokedInviteIds", [...existing, tokenId])
+                  }
+                }}
               />
             </div>
           )}

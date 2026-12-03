@@ -1,4 +1,5 @@
 import { getLocalUser } from "./local_user";
+import { decodeInviteToken } from "../utils/inviteToken";
 
 const DB_STORAGE_KEY = "codraft-local-db-v1";
 const STORAGE_BUCKETS_KEY = "codraft-local-storage-v1";
@@ -471,9 +472,26 @@ export const localDb = {
 
       const docInvites = getTable(db, "document_invitations");
       const legacyInvites = getTable(db, "invitations");
-      const invite =
-        docInvites.find((i) => i.token === token && !i.revoked_at) ||
-        legacyInvites.find((i) => i.token === token && !i.revoked_at);
+      const exactLocal =
+        docInvites.find((i) => i.token === token) ||
+        legacyInvites.find((i) => i.token === token);
+
+      if (exactLocal?.revoked_at) {
+        return {
+          data: { ok: false, error: "This invitation link has been revoked." },
+          error: null,
+        };
+      }
+
+      const decoded = !exactLocal ? decodeInviteToken(token) : null;
+      const invite = exactLocal || (decoded
+        ? {
+            document_id: decoded.documentId,
+            role: decoded.role,
+            expires_at: decoded.expiresAt ? new Date(decoded.expiresAt).toISOString() : null,
+            token_id: decoded.id,
+          }
+        : null);
 
       if (!invite) {
         return {
@@ -489,7 +507,10 @@ export const localDb = {
       }
 
       const collabs = getTable(db, "collaborators");
-      if (!collabs.some((c) => c.document_id === invite.document_id && c.user_id === userId)) {
+      const existingIdx = collabs.findIndex(
+        (c) => c.document_id === invite.document_id && c.user_id === userId
+      );
+      if (existingIdx === -1) {
         const newCollab = {
           id: generateId(),
           document_id: invite.document_id,
@@ -500,7 +521,31 @@ export const localDb = {
         db.collaborators = [...collabs, newCollab];
         saveDb(db);
         emitTableChange("collaborators", "INSERT", newCollab, null);
+      } else {
+        const prevCollab = collabs[existingIdx];
+        const nextCollab = {
+          ...prevCollab,
+          role: invite.role || prevCollab.role || "editor",
+        };
+        db.collaborators = collabs.map((c, idx) => (idx === existingIdx ? nextCollab : c));
+        saveDb(db);
+        emitTableChange("collaborators", "UPDATE", nextCollab, prevCollab);
       }
+
+      try {
+        if (typeof sessionStorage !== "undefined") {
+          sessionStorage.setItem(
+            `codraft-invite-grant-${invite.document_id}`,
+            JSON.stringify({
+              role: invite.role || "editor",
+              tokenId: invite.token_id || decoded?.id || token,
+            })
+          );
+        }
+      } catch {
+        // ignore storage errors
+      }
+
       return {
         data: { ok: true, document_id: invite.document_id, role: invite.role || "editor" },
         error: null,

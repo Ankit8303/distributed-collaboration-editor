@@ -1,13 +1,20 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { supabase } from "./supabase_client";
 import { getLocalUser } from "./local_user";
+import { encodeInviteToken, decodeInviteToken } from "../utils/inviteToken";
 import { isLocalOnlyApiUrl } from "../utils/network";
 import { logDocumentActivity, sendUserNotification } from "../utils/activity";
 import "./InviteCollaborator.css";
 
 const API_URL = process.env.REACT_APP_API_URL || "http://localhost:1234";
 
-export default function InviteCollaborator({ documentId, documentTitle, inviterEmail }) {
+export default function InviteCollaborator({
+  documentId,
+  documentTitle,
+  inviterEmail,
+  onPublicChange,
+  onRevokeInviteToken,
+}) {
   const [showModal, setShowModal] = useState(false);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("editor");
@@ -34,7 +41,9 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
     return () => window.removeEventListener("keydown", handleEsc);
   }, [showModal]);
 
-  const collabUrl = `${window.location.origin}/collab/${documentId}`;
+  const collabUrl = isPublic
+    ? `${window.location.origin}/collab/${documentId}?mode=view`
+    : `${window.location.origin}/collab/${documentId}`;
 
   const fetchCollaboratorsAndSettings = useCallback(async () => {
     if (!documentId) return;
@@ -123,25 +132,27 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
     return getLocalUser()?.email || "A teammate";
   };
 
-  const sendInviteNotifications = async ({ userId, targetEmail, resolvedTitle, senderEmail }) => {
+  const sendInviteNotifications = async ({ userId, targetEmail, resolvedTitle, senderEmail, inviteUrl }) => {
     let inboxOk = false;
     let emailStatus = { sent: false, configured: false };
 
-    const { error: notifError } = await supabase
-      .from("notifications")
-      .insert([{
-        recipient_id: userId,
-        sender_email: senderEmail,
-        document_id: documentId,
-        document_title: resolvedTitle,
-        role,
-        link: `/collab/${documentId}`,
-      }]);
+    if (!String(userId || "").startsWith("invite:")) {
+      const { error: notifError } = await supabase
+        .from("notifications")
+        .insert([{
+          recipient_id: userId,
+          sender_email: senderEmail,
+          document_id: documentId,
+          document_title: resolvedTitle,
+          role,
+          link: `/collab/${documentId}`,
+        }]);
 
-    if (notifError) {
-      console.warn("Could not insert in-app notification:", notifError.message);
-    } else {
-      inboxOk = true;
+      if (notifError) {
+        console.warn("Could not insert in-app notification:", notifError.message);
+      } else {
+        inboxOk = true;
+      }
     }
 
     if (!isLocalOnlyApiUrl(API_URL)) {
@@ -156,7 +167,7 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
             inviterEmail: senderEmail,
             documentTitle: resolvedTitle,
             role,
-            collabUrl,
+            collabUrl: inviteUrl || collabUrl,
           }),
         });
         emailStatus = await response.json();
@@ -169,7 +180,7 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
   };
 
   const handleInvite = async () => {
-    const trimmedEmail = email.trim();
+    const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail) {
       setMessage({ type: "error", text: "Please enter an email address." });
       return;
@@ -179,21 +190,16 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
     setMessage({ type: "", text: "" });
 
     try {
-      const { data, error } = await supabase.rpc("get_user_by_email", {
+      const { data } = await supabase.rpc("get_user_by_email", {
         p_email: trimmedEmail,
       });
 
-      if (error) throw error;
-      if (!data || data.length === 0) {
-        setMessage({ type: "error", text: "No user found with that email address." });
-        return;
-      }
-
-      const userId = data[0].id;
+      const resolvedId = Array.isArray(data) && data.length > 0 ? data[0].id : null;
+      const userId = resolvedId || `invite:${trimmedEmail}`;
 
       const { error: insertError } = await supabase
         .from("collaborators")
-        .insert([{ document_id: documentId, user_id: userId, role }]);
+        .insert([{ document_id: documentId, user_id: userId, email: trimmedEmail, role }]);
 
       const alreadyCollaborator = Boolean(insertError?.message?.includes("duplicate key value"));
       if (insertError && !alreadyCollaborator) throw insertError;
@@ -201,9 +207,32 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
       if (alreadyCollaborator) {
         await supabase
           .from("collaborators")
-          .update({ role })
+          .update({ role, email: trimmedEmail })
           .eq("document_id", documentId)
           .eq("user_id", userId);
+      }
+
+      // Generate a shareable role-based invite link so the recipient can join from any device
+      const currentUser = getLocalUser();
+      const inviteToken = encodeInviteToken({ documentId, role });
+      const inviteUrl = `${window.location.origin}/invite/${inviteToken}`;
+      if (inviteToken) {
+        try {
+          await supabase
+            .from("document_invitations")
+            .insert([
+              {
+                document_id: documentId,
+                token: inviteToken,
+                role,
+                created_by: currentUser.id,
+              },
+            ])
+            .select("id, token, role, expires_at, revoked_at, created_at")
+            .single();
+        } catch {
+          // ignore optional invite link persistence error
+        }
       }
 
       const [resolvedTitle, senderEmail] = await Promise.all([
@@ -216,11 +245,22 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
         targetEmail: trimmedEmail,
         resolvedTitle,
         senderEmail,
+        inviteUrl,
       });
 
+      let copiedInvite = false;
+      if (!emailStatus?.sent && inviteUrl && navigator?.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(inviteUrl);
+          copiedInvite = true;
+        } catch {
+          // ignore clipboard permission errors
+        }
+      }
+
       const prefix = alreadyCollaborator
-        ? `${trimmedEmail} updated (${role}) — link re-sent`
-        : `Invited ${trimmedEmail} as ${role}`;
+        ? `${trimmedEmail} updated (${role})`
+        : `Added ${trimmedEmail} as ${role}`;
 
       if (emailStatus?.sent && inboxOk) {
         setMessage({
@@ -232,18 +272,15 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
           type: "success",
           text: `${prefix}! Collaboration link emailed to ${trimmedEmail}.`,
         });
-      } else if (inboxOk) {
-        const emailHint = emailStatus?.configured === false
-          ? " (Add SMTP settings in server/.env to also send emails.)"
-          : "";
+      } else if (copiedInvite) {
         setMessage({
           type: "success",
-          text: `${prefix}! Notification sent to their in-app Inbox.${emailHint}`,
+          text: `${prefix}! Invite link copied to clipboard — share it with ${trimmedEmail}.`,
         });
       } else {
         setMessage({
           type: "success",
-          text: `${prefix}! Share the link below.`,
+          text: `${prefix}! Share their invite link below.`,
         });
       }
 
@@ -327,9 +364,10 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
       setIsPublic(!next);
       setMessage({ type: "error", text: "Could not update public access: " + error.message });
     } else {
+      onPublicChange?.(next);
       setMessage({
         type: "success",
-        text: next ? "Anyone with the link can now view this document." : "Public link access disabled.",
+        text: next ? "Direct link now opens in read-only view mode." : "Direct link now allows collaborative editing.",
       });
     }
   };
@@ -341,10 +379,10 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
     try {
       const currentUser = getLocalUser();
 
-      const rawToken =
-        typeof window !== "undefined" && window.crypto?.randomUUID
-          ? window.crypto.randomUUID().replace(/-/g, "")
-          : Math.random().toString(36).slice(2) + Date.now().toString(36);
+      const rawToken = encodeInviteToken({
+        documentId,
+        role: inviteLinkRole,
+      });
 
       const { data, error } = await supabase
         .from("document_invitations")
@@ -376,6 +414,7 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
 
   const handleRevokeInviteLink = async (linkId) => {
     const prev = inviteLinks;
+    const target = prev.find((l) => l.id === linkId);
     setInviteLinks((cur) => cur.filter((l) => l.id !== linkId));
     const { error } = await supabase
       .from("document_invitations")
@@ -386,6 +425,10 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
       setInviteLinks(prev);
       setMessage({ type: "error", text: "Failed to revoke invitation link: " + error.message });
     } else {
+      if (target?.token) {
+        const decoded = decodeInviteToken(target.token);
+        onRevokeInviteToken?.(decoded?.id || target.token);
+      }
       setMessage({ type: "success", text: "Invitation link revoked." });
     }
   };
@@ -520,7 +563,7 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
                 <div>
                   <div className="public-toggle-title">Anyone with the link can view</div>
                   <div className="public-toggle-sub">
-                    {isPublic ? "Public read-only link is active" : "Restricted to invited collaborators"}
+                    {isPublic ? "Direct link opens in read-only view mode" : "Anyone with the direct link can edit"}
                   </div>
                 </div>
                 <button

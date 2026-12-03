@@ -15,16 +15,14 @@ jest.mock(
 );
 
 const mockRpc = jest.fn();
-const mockGetUser = jest.fn();
+const mockCollabInsert = jest.fn();
+const mockDocUpdateEq = jest.fn();
 const mockInviteInsertSingle = jest.fn();
 const mockInviteRevokeEq = jest.fn();
 const mockInviteListOrder = jest.fn();
 
 jest.mock("../components/supabase_client", () => ({
   supabase: {
-    auth: {
-      getUser: (...args) => mockGetUser(...args),
-    },
     rpc: (...args) => mockRpc(...args),
     from: (table) => {
       if (table === "document_invitations") {
@@ -46,16 +44,30 @@ jest.mock("../components/supabase_client", () => ({
           }),
         };
       }
-      if (table === "documents") {
+      if (table === "collaborators") {
         return {
-          select: () => ({
+          insert: (...args) => mockCollabInsert(...args),
+          update: () => ({
             eq: () => ({
-              maybeSingle: () => Promise.resolve({ data: { is_public: false }, error: null }),
+              eq: () => Promise.resolve({ error: null }),
             }),
           }),
         };
       }
+      if (table === "documents") {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: () => Promise.resolve({ data: { title: "Design Doc", is_public: false }, error: null }),
+            }),
+          }),
+          update: () => ({
+            eq: (...args) => mockDocUpdateEq(...args),
+          }),
+        };
+      }
       return {
+        insert: () => Promise.resolve({ error: null }),
         select: () => ({
           eq: () => Promise.resolve({ data: [], error: null }),
         }),
@@ -71,7 +83,8 @@ describe("Phase 4 — Revocable Invitation Links (F28)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockTokenParam = "tok-abc-123";
-    mockGetUser.mockResolvedValue({ data: { user: { id: "owner-1", email: "owner@example.com" } } });
+    mockCollabInsert.mockResolvedValue({ error: null });
+    mockDocUpdateEq.mockResolvedValue({ error: null });
     mockInviteListOrder.mockResolvedValue({ data: [], error: null });
     mockInviteInsertSingle.mockResolvedValue({
       data: { id: "inv-1", token: "toknew999999999", role: "editor", revoked_at: null },
@@ -121,5 +134,43 @@ describe("Phase 4 — Revocable Invitation Links (F28)", () => {
     await waitFor(() => {
       expect(mockInviteRevokeEq).toHaveBeenCalledWith("id", "inv-1");
     });
+  });
+
+  test("InviteCollaborator adds email collaborator without login lookup and toggles view-only direct link", async () => {
+    mockRpc.mockResolvedValue({ data: [], error: null });
+    const onPublicChange = jest.fn();
+
+    render(
+      <InviteCollaborator
+        documentId="doc-99"
+        documentTitle="Design Doc"
+        inviterEmail="Cobalt Fox"
+        onPublicChange={onPublicChange}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: /share/i }));
+
+    const emailInput = await screen.findByPlaceholderText(/colleague@example\.com/i);
+    fireEvent.change(emailInput, { target: { value: "teammate@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /^send$/i }));
+
+    await waitFor(() => {
+      expect(mockCollabInsert).toHaveBeenCalledWith([
+        expect.objectContaining({
+          document_id: "doc-99",
+          email: "teammate@example.com",
+          role: "editor",
+        }),
+      ]);
+    });
+    expect(await screen.findByText(/added teammate@example\.com as editor/i)).toBeInTheDocument();
+
+    const publicSwitch = screen.getByRole("switch");
+    fireEvent.click(publicSwitch);
+
+    await waitFor(() => {
+      expect(onPublicChange).toHaveBeenCalledWith(true);
+    });
+    expect(screen.getByLabelText("Collaboration link").value).toContain("/collab/doc-99?mode=view");
   });
 });

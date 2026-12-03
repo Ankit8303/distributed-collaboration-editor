@@ -63,4 +63,18 @@ describe("Phase 3 — Live Typing Indicators (F22)", () => {
 
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
+
+  test("Collaborators renders multi-word initials cleanly for unique guest names", () => {
+    const provider = createMockProvider(
+      [
+        [1, { user: { name: "Cobalt Fox", color: "#1d4ed8" } }],
+        [2, { user: { name: "Amber Owl", color: "#b45309" } }],
+      ],
+      1
+    );
+
+    render(<Collaborators provider={provider} />);
+    expect(screen.getByText("CF")).toBeInTheDocument();
+    expect(screen.getByText("AO")).toBeInTheDocument();
+  });
 });

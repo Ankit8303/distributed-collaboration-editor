@@ -1,9 +1,12 @@
 import {
   DEFAULT_LOCAL_USER,
+  generateCollaboratorIdentity,
   getLocalUser,
+  getTabCollaboratorIdentity,
   subscribeLocalUser,
   updateLocalUser,
 } from "../components/local_user";
+import { decodeInviteToken, encodeInviteToken } from "../utils/inviteToken";
 import { localDb } from "../components/local_db";
 import { shouldUseHocuspocusWs } from "../utils/network";
 
@@ -37,6 +40,56 @@ describe("Local User & Local DB end-to-end (no login system)", () => {
     expect(events).toHaveLength(1);
 
     unsubscribe();
+  });
+
+  test("collaborator identity assigns unique names on link join and avoids collisions", () => {
+    sessionStorage.clear();
+    const first = getTabCollaboratorIdentity({
+      user: DEFAULT_LOCAL_USER,
+      docId: "doc-collab-1",
+      isCollabLink: true,
+    });
+    expect(first.name).toBeTruthy();
+    expect(first.name).not.toBe(DEFAULT_LOCAL_USER.user_metadata.full_name);
+    expect(first.color).toMatch(/^#[0-9a-f]{6}$/i);
+
+    // Same tab keeps stable identity
+    const sameTab = getTabCollaboratorIdentity({
+      user: DEFAULT_LOCAL_USER,
+      docId: "doc-collab-1",
+      isCollabLink: true,
+    });
+    expect(sameTab.name).toBe(first.name);
+
+    // Collision avoidance produces a distinct collaborator name
+    const second = generateCollaboratorIdentity([first.name]);
+    expect(second.name).not.toBe(first.name);
+  });
+
+  test("self-contained invite tokens work across fresh browsers/devices without local DB rows", async () => {
+    sessionStorage.clear();
+    const token = encodeInviteToken({
+      id: "tok12345",
+      documentId: "remote-doc-42",
+      role: "viewer",
+    });
+    const decoded = decodeInviteToken(token);
+    expect(decoded.documentId).toBe("remote-doc-42");
+    expect(decoded.role).toBe("viewer");
+
+    const accepted = await localDb.rpc("accept_document_invitation", { p_token: token });
+    expect(accepted.error).toBeNull();
+    expect(accepted.data.ok).toBe(true);
+    expect(accepted.data.document_id).toBe("remote-doc-42");
+    expect(accepted.data.role).toBe("viewer");
+
+    const expiredToken = encodeInviteToken({
+      documentId: "remote-doc-42",
+      role: "editor",
+      expiresAt: Date.now() - 10_000,
+    });
+    const expiredRes = await localDb.rpc("accept_document_invitation", { p_token: expiredToken });
+    expect(expiredRes.data.ok).toBe(false);
   });
 
   test("localDb supports documents CRUD, single PGRST116, and rpc", async () => {

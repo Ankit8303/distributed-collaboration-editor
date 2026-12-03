@@ -21,7 +21,14 @@ export default function Collaborators({ provider }) {
       const now = Date.now()
       const localClientId = provider.awareness.clientID
       const entries = Array.from(provider.awareness.getStates().entries())
-      setUsers(entries.map(([, state]) => state?.user).filter(Boolean))
+      setUsers(
+        entries
+          .filter(([, state]) => Boolean(state?.user))
+          .map(([clientId, state]) => ({
+            ...state.user,
+            isLocal: clientId === localClientId,
+          }))
+      )
 
       const activeTypers = []
       entries.forEach(([clientId, state]) => {
@@ -46,14 +53,15 @@ export default function Collaborators({ provider }) {
     }
   }, [provider])
 
-  // Extract initials from email/name
+  // Extract initials from display name or email
   const getInitials = (name) => {
     if (!name) return "?"
-    const parts = name.split("@")[0].split(".")
+    const cleaned = String(name).split("@")[0].trim()
+    const parts = cleaned.split(/[\s._-]+/).filter(Boolean)
     if (parts.length >= 2) {
       return (parts[0][0] + parts[1][0]).toUpperCase()
     }
-    return name.slice(0, 2).toUpperCase()
+    return cleaned.slice(0, 2).toUpperCase()
   }
 
   return (
@@ -107,7 +115,7 @@ export default function Collaborators({ provider }) {
               zIndex: 1000,
               animation: "fadeIn 0.2s ease"
             }}>
-              {u?.name || "Anonymous"}
+              {u?.name || "Anonymous"}{u?.isLocal ? " (You)" : ""}
               {/* Triangle pointer */}
               <div style={{
                 position: "absolute",
