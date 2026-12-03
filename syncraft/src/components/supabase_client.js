@@ -1,11 +1,10 @@
-import { simpleAuth } from "./simple_auth";
-import { localDb } from "./local_db";
+import { createClient } from "@supabase/supabase-js";
 
-export const supabase = {
-  auth: simpleAuth,
-  from: localDb.from,
-  rpc: localDb.rpc,
-  storage: localDb.storage,
-  channel: localDb.channel,
-  removeChannel: localDb.removeChannel,
-};
+const supabaseUrl = process.env.REACT_APP_SUPABASE_URL;
+const supabaseAnonKey = process.env.REACT_APP_SUPABASE_ANON_KEY;
+
+if (!supabaseUrl || !supabaseAnonKey) {
+  throw new Error("Supabase env vars missing");
+}
+
+export const supabase = createClient(supabaseUrl, supabaseAnonKey);

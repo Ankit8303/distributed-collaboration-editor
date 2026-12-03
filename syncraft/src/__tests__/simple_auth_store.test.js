@@ -1,18 +1,12 @@
-import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
 import { simpleAuth } from "../components/simple_auth";
 import { localDb } from "../components/local_db";
-import { supabase } from "../components/supabase_client";
-import Documents from "../components/documents";
+import { shouldUseHocuspocusWs } from "../utils/network";
 
-jest.mock(
-  "react-router-dom",
-  () => ({
-    useNavigate: () => jest.fn(),
-    useSearchParams: () => [new URLSearchParams(), jest.fn()],
-  }),
-  { virtual: true }
-);
+if (!global.crypto) {
+  global.crypto = require("node:crypto").webcrypto;
+}
+const Y = require("yjs");
+const { SupabaseYjsProvider } = require("../components/supabase_yjs_provider");
 
 describe("Simple Auth & Local DB end-to-end (no Supabase signup)", () => {
   beforeEach(() => {
@@ -86,26 +80,6 @@ describe("Simple Auth & Local DB end-to-end (no Supabase signup)", () => {
     expect(missingCollab.error.code).toBe("PGRST116");
   });
 
-  test("Documents dashboard renders cleanly with unmocked local supabase client (including channel)", async () => {
-    const ch = supabase.channel("test-ch").on("postgres_changes", {}, () => {}).subscribe();
-    expect(ch).toBeTruthy();
-    await supabase.removeChannel(ch);
-
-    const signup = await simpleAuth.signUp({
-      email: "dashboard@example.com",
-      password: "mypassword1",
-      options: { data: { full_name: "Dashboard User" } },
-    });
-    expect(signup.error).toBeNull();
-
-    render(<Documents />);
-
-    await waitFor(() => {
-      expect(screen.getByText(/welcome back/i)).toBeTruthy();
-      expect(screen.getByText(/your documents/i)).toBeTruthy();
-    });
-  });
-
   test("localDb RPCs (get_user_by_email, accept_document_invitation), range(), and realtime channels work", async () => {
     const owner = await simpleAuth.signUp({
       email: "owner@example.com",
@@ -129,7 +103,7 @@ describe("Simple Auth & Local DB end-to-end (no Supabase signup)", () => {
 
     // Realtime channel receives INSERT events
     const received = [];
-    const ch = supabase
+    const ch = localDb
       .channel("doc-comments-doc-1")
       .on(
         "postgres_changes",
@@ -143,7 +117,7 @@ describe("Simple Auth & Local DB end-to-end (no Supabase signup)", () => {
     ]);
     expect(received).toHaveLength(1);
     expect(received[0].body).toBe("Hello realtime");
-    await supabase.removeChannel(ch);
+    await localDb.removeChannel(ch);
 
     // document_invitations + accept_document_invitation
     await localDb.from("document_invitations").insert([
@@ -172,5 +146,105 @@ describe("Simple Auth & Local DB end-to-end (no Supabase signup)", () => {
       .eq("doc_id", "doc-1")
       .range(1, 2);
     expect(ranged.data).toHaveLength(2);
+  });
+
+  test("SupabaseYjsProvider syncs two peers over Supabase Realtime broadcast and persists updates", async () => {
+    expect(shouldUseHocuspocusWs("ws://localhost:1234")).toBe(false);
+    expect(shouldUseHocuspocusWs("wss://collab.example.com")).toBe(true);
+
+    // Build an in-memory Supabase Realtime bus shared between two simulated clients
+    const rooms = new Map();
+    const persisted = [];
+    const createMockSupabase = () => ({
+      channel(name) {
+        if (!rooms.has(name)) rooms.set(name, new Set());
+        const peers = rooms.get(name);
+        const handlers = [];
+        const ch = {
+          on(type, { event }, cb) {
+            handlers.push({ type, event, cb });
+            return ch;
+          },
+          subscribe(statusCb) {
+            peers.add(ch);
+            if (statusCb) statusCb("SUBSCRIBED");
+            return ch;
+          },
+          send({ type, event, payload }) {
+            peers.forEach((other) => {
+              if (other === ch) return;
+              other._dispatch(type, event, payload);
+            });
+          },
+          _dispatch(type, event, payload) {
+            handlers.forEach((h) => {
+              if (h.type === type && h.event === event) {
+                h.cb({ payload });
+              }
+            });
+          },
+        };
+        return ch;
+      },
+      removeChannel(ch) {
+        rooms.forEach((peers) => peers.delete(ch));
+        return Promise.resolve("ok");
+      },
+      from() {
+        return {
+          update(payload) {
+            return {
+              eq(_col, id) {
+                persisted.push({ id, ...payload });
+                return Promise.resolve({ error: null });
+              },
+            };
+          },
+        };
+      },
+    });
+
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+    let statusA = "";
+    let syncedA = false;
+
+    const providerA = new SupabaseYjsProvider({
+      supabase: createMockSupabase(),
+      name: "doc-realtime-test",
+      document: docA,
+      canPersist: () => true,
+      onStatus: ({ status }) => {
+        statusA = status;
+      },
+      onSynced: ({ state }) => {
+        syncedA = state;
+      },
+    });
+    const providerB = new SupabaseYjsProvider({
+      supabase: createMockSupabase(),
+      name: "doc-realtime-test",
+      document: docB,
+      canPersist: () => false,
+    });
+
+    expect(statusA).toBe("connected");
+    expect(syncedA).toBe(true);
+
+    docA.getText("content").insert(0, "Hello from Vercel!");
+    expect(docB.getText("content").toString()).toBe("Hello from Vercel!");
+
+    docB.getText("content").insert(18, " Synced.");
+    expect(docA.getText("content").toString()).toBe("Hello from Vercel! Synced.");
+
+    await providerA.flushPersist();
+    expect(persisted.length).toBe(1);
+    expect(persisted[0].id).toBe("doc-realtime-test");
+    expect(typeof persisted[0].content).toBe("string");
+
+    providerA.destroy();
+    providerB.destroy();
+    docA.destroy();
+    docB.destroy();
   });
 });

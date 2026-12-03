@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { supabase } from "./supabase_client";
+import { isLocalOnlyApiUrl } from "../utils/network";
 import { logDocumentActivity, sendUserNotification } from "../utils/activity";
 import "./InviteCollaborator.css";
 
@@ -143,26 +144,28 @@ export default function InviteCollaborator({ documentId, documentTitle, inviterE
       inboxOk = true;
     }
 
-    try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const accessToken = sessionData?.session?.access_token;
-      const response = await fetch(`${API_URL}/api/send-invite`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-        },
-        body: JSON.stringify({
-          toEmail: targetEmail,
-          inviterEmail: senderEmail,
-          documentTitle: resolvedTitle,
-          role,
-          collabUrl,
-        }),
-      });
-      emailStatus = await response.json();
-    } catch (emailErr) {
-      console.warn("Could not reach invite email endpoint:", emailErr);
+    if (!isLocalOnlyApiUrl(API_URL)) {
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData?.session?.access_token;
+        const response = await fetch(`${API_URL}/api/send-invite`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
+          body: JSON.stringify({
+            toEmail: targetEmail,
+            inviterEmail: senderEmail,
+            documentTitle: resolvedTitle,
+            role,
+            collabUrl,
+          }),
+        });
+        emailStatus = await response.json();
+      } catch (emailErr) {
+        console.warn("Could not reach invite email endpoint:", emailErr);
+      }
     }
 
     return { inboxOk, emailStatus };

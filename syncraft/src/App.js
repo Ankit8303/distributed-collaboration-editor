@@ -1,6 +1,7 @@
 import { Routes, Route, Navigate, useParams, useSearchParams } from "react-router-dom"
 import { useState, useEffect } from "react"
 import { supabase } from "./components/supabase_client"
+import { isLocalOnlyApiUrl } from "./utils/network"
 
 import LandingPage from "./components/LandingPage"
 import Login from "./components/login"
@@ -25,7 +26,7 @@ import CookiePolicy from "./components/CookiePolicy"
 ───────────────────────────────────────────── */
 const wakeUpBackend = async () => {
   const apiUrl = process.env.REACT_APP_API_URL
-  if (!apiUrl) return
+  if (!apiUrl || isLocalOnlyApiUrl(apiUrl)) return
   try {
     await fetch(apiUrl, {
       method: "GET",

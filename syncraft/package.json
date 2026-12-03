@@ -64,6 +64,11 @@
       "react-app/jest"
     ]
   },
+  "jest": {
+    "transformIgnorePatterns": [
+      "node_modules/(?!(yjs|lib0|y-protocols)/)"
+    ]
+  },
   "browserslist": {
     "production": [
       ">0.2%",

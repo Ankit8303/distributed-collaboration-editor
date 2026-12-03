@@ -50,6 +50,12 @@ import jsPDF from "jspdf"
 import Collaboration from '@tiptap/extension-collaboration'
 import * as Y from 'yjs'
 import { HocuspocusProvider } from '@hocuspocus/provider'
+import {
+  SupabaseYjsProvider,
+  uint8ToBase64,
+  DB_LOAD_ORIGIN,
+} from './supabase_yjs_provider'
+import { shouldUseHocuspocusWs } from '../utils/network'
 import SyncraftLoader from './Loader'
 import { TableKit } from '@tiptap/extension-table'
 import { IndexeddbPersistence } from "y-indexeddb";
@@ -71,15 +77,6 @@ function stringToColor(str) {
     color += ('00' + value.toString(16)).slice(-2)
   }
   return color
-}
-
-function uint8ToBase64(bytes) {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
 }
 
 const Tiptap = ({ docId, user, isPublicGuest = false }) => {
@@ -155,9 +152,12 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
   const providerRef = useRef(null)
   const ydocRef = useRef(null)
   const currentDocIdRef = useRef(null)
+  const canPersistRef = useRef(false)
   const [providerSynced, setProviderSynced] = useState(false)
 
-
+  useEffect(() => {
+    canPersistRef.current = !isPublicGuest && (userRole === "owner" || userRole === "editor")
+  }, [userRole, isPublicGuest])
 
   // ✅ Create provider only once per docId using refs
   if (currentDocIdRef.current !== docId) {
@@ -176,8 +176,6 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
     currentDocIdRef.current = docId
     ydocRef.current = new Y.Doc()
 
-
-
     // ✅ Persist Y.Doc to IndexedDB for offline support
     if (typeof window !== "undefined") {
       const persistence = new IndexeddbPersistence(docId, ydocRef.current)
@@ -189,59 +187,84 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
 
     const WS_URL = process.env.REACT_APP_WS_URL || "ws://localhost:1234"
 
-
-    // ✅ ENHANCED PROVIDER WITH CONNECTION PRESERVATION & JWT AUTH
-    providerRef.current = new HocuspocusProvider({
-      url: WS_URL,
-      name: docId,
-      document: ydocRef.current,
-      token: async () => {
-        const { data } = await supabase.auth.getSession()
-        return data?.session?.access_token || ""
-      },
-      preserveConnection: true,
-      maxReconnectTimeout: 2000,
-      onAuthenticationFailed: async ({ reason }) => {
-        console.error("WebSocket authentication failed:", reason)
-        setConnectionStatus("disconnected")
-        setIsReconnecting(false)
-        const { data } = await supabase.auth.getSession()
-        if (data?.session?.access_token?.startsWith("local.browser.")) {
-          showAlert("Local-only session could not authenticate with server. Please sign out and sign in again to sync live.", "error", 6000)
-        } else {
+    if (shouldUseHocuspocusWs(WS_URL)) {
+      providerRef.current = new HocuspocusProvider({
+        url: WS_URL,
+        name: docId,
+        document: ydocRef.current,
+        token: async () => {
+          const { data } = await supabase.auth.getSession()
+          return data?.session?.access_token || ""
+        },
+        preserveConnection: true,
+        maxReconnectTimeout: 2000,
+        onAuthenticationFailed: async ({ reason }) => {
+          console.error("WebSocket authentication failed:", reason)
+          setConnectionStatus("disconnected")
+          setIsReconnecting(false)
           showAlert("WebSocket permission denied or session expired.", "error")
+        },
+        onConnect: () => {
+          setConnectionStatus("connected")
+          setIsReconnecting(false)
+        },
+        onAuthenticated: () => {
+          setConnectionStatus("connected")
+          setIsReconnecting(false)
+        },
+        onStatus: ({ status }) => {
+          console.log('Connection status:', status)
+          setConnectionStatus(status)
+          if (status === 'connecting') {
+            setIsReconnecting(true)
+          } else if (status === 'connected' || status === 'disconnected') {
+            setIsReconnecting(false)
+          }
+        },
+        onSynced: (payload) => {
+          const synced = typeof payload === "boolean" ? payload : Boolean(payload?.state ?? true)
+          setConnectionStatus("connected")
+          setProviderSynced(synced)
+          setIsReconnecting(false)
+          setIsInitialLoad(false)
+        },
+        onDisconnect: () => {
+          setConnectionStatus("disconnected")
+          setIsReconnecting(false)
+          console.log('Disconnected - will auto-reconnect')
         }
-      },
-      onConnect: () => {
-        setConnectionStatus("connected")
-        setIsReconnecting(false)
-      },
-      onAuthenticated: () => {
-        setConnectionStatus("connected")
-        setIsReconnecting(false)
-      },
-      onStatus: ({ status }) => {
-        console.log('Connection status:', status)
-        setConnectionStatus(status)
-        if (status === 'connecting') {
-          setIsReconnecting(true)
-        } else if (status === 'connected' || status === 'disconnected') {
+      })
+    } else {
+      providerRef.current = new SupabaseYjsProvider({
+        supabase,
+        name: docId,
+        document: ydocRef.current,
+        canPersist: () => canPersistRef.current,
+        onStatus: ({ status }) => {
+          setConnectionStatus(status)
+          if (status === 'connecting') {
+            setIsReconnecting(true)
+          } else if (status === 'connected' || status === 'disconnected') {
+            setIsReconnecting(false)
+          }
+        },
+        onConnect: () => {
+          setConnectionStatus("connected")
+          setIsReconnecting(false)
+        },
+        onSynced: (payload) => {
+          const synced = typeof payload === "boolean" ? payload : Boolean(payload?.state ?? true)
+          setConnectionStatus("connected")
+          setProviderSynced(synced)
+          setIsReconnecting(false)
+          setIsInitialLoad(false)
+        },
+        onDisconnect: () => {
+          setConnectionStatus("disconnected")
           setIsReconnecting(false)
         }
-      },
-      onSynced: (payload) => {
-        const synced = typeof payload === "boolean" ? payload : Boolean(payload?.state ?? true)
-        setConnectionStatus("connected")
-        setProviderSynced(synced)
-        setIsReconnecting(false)
-        setIsInitialLoad(false)
-      },
-      onDisconnect: () => {
-        setConnectionStatus("disconnected")
-        setIsReconnecting(false)
-        console.log('Disconnected - will auto-reconnect')
-      }
-    })
+      })
+    }
 
     setProviderSynced(false)
   }
@@ -282,6 +305,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
 
     const wsProvider = provider.configuration?.websocketProvider
     wsProvider?.on?.('status', handleWsStatus)
+    provider.on('status', handleWsStatus)
     provider.on('synced', handleSync)
 
     // Check if already connected / synced
@@ -307,6 +331,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
     return () => {
       clearTimeout(syncFallbackTimer)
       wsProvider?.off?.('status', handleWsStatus)
+      provider.off('status', handleWsStatus)
       provider.off('synced', handleSync)
     }
   }, [provider, isInitialLoad])
@@ -358,7 +383,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
           for (let i = 0; i < binaryString.length; i++) {
             update[i] = binaryString.charCodeAt(i)
           }
-          Y.applyUpdate(ydoc, update)
+          Y.applyUpdate(ydoc, update, DB_LOAD_ORIGIN)
           console.log("Loaded saved content into Y.Doc")
 
         } catch (err) {
@@ -412,7 +437,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
 
       const { data: docData, error: docError } = await supabase
         .from("documents")
-        .select("owner_id")
+        .select("owner_id, is_public")
         .eq("id", docId)
         .maybeSingle()
 
@@ -443,7 +468,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false }) => {
 
       if (collabData?.role === "editor") {
         setUserRole("editor")
-      } else if (collabData?.role === "viewer") {
+      } else if (collabData?.role === "viewer" || docData?.is_public) {
         setUserRole("viewer")
       } else {
         setUserRole("UnidentifiedUser")

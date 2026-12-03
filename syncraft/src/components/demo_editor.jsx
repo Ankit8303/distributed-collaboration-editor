@@ -29,6 +29,9 @@ import {
 
 import * as Y from "yjs"
 import { HocuspocusProvider } from "@hocuspocus/provider"
+import { supabase } from "./supabase_client"
+import { SupabaseYjsProvider } from "./supabase_yjs_provider"
+import { shouldUseHocuspocusWs } from "../utils/network"
 
 import "./demo.css"
 
@@ -91,11 +94,18 @@ const navigate = useNavigate()
     const WS_URL =
       process.env.REACT_APP_WS_URL || "ws://localhost:1234"
 
-    providerRef.current = new HocuspocusProvider({
-      url: WS_URL,
-      name: DEMO_DOC_ID,
-      document: ydocRef.current,
-    })
+    providerRef.current = shouldUseHocuspocusWs(WS_URL)
+      ? new HocuspocusProvider({
+          url: WS_URL,
+          name: DEMO_DOC_ID,
+          document: ydocRef.current,
+        })
+      : new SupabaseYjsProvider({
+          supabase,
+          name: DEMO_DOC_ID,
+          document: ydocRef.current,
+          canPersist: false,
+        })
   }
 
   const extensions = useMemo(() => [
