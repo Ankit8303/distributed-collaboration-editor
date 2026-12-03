@@ -33,6 +33,7 @@ import InviteCollaborator from './InviteCollaborator'
 import Collaborators from './collaborators'
 import NotificationBell from './NotificationBell'
 import SlashCommandMenu from './SlashCommandMenu'
+import MentionMenu from './MentionMenu'
 import FloatingBubbleMenu from './FloatingBubbleMenu'
 import EditorStatusBar from './EditorStatusBar'
 import CommentsPanel from './CommentsPanel'
@@ -45,6 +46,12 @@ import { resolvePeerCursorPos, scrollEditorToPos } from '../utils/followCursor'
 import { getTemplateById } from '../utils/templates'
 import { htmlToMarkdown, validateEditorImageFile } from '../utils/exportMarkdown'
 import { logDocumentActivity } from '../utils/activity'
+import {
+  dispatchMentionNotifications,
+  filterMentionCandidates,
+  mergeMentionCandidates,
+  parseActiveMention,
+} from '../utils/mentions'
 import { getInitialDarkMode, setThemeMode } from '../utils/theme'
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { supabase } from "./supabase_client"
@@ -136,6 +143,11 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
   const [docStats, setDocStats] = useState({ words: 0, chars: 0 })
   const [bubbleMenuPos, setBubbleMenuPos] = useState(null)
   const [slashMenu, setSlashMenu] = useState(null)
+  const [mentionMenu, setMentionMenu] = useState(null)
+  const [workspaceId, setWorkspaceId] = useState(null)
+  const [dbCollaborators, setDbCollaborators] = useState([])
+  const [workspaceMembers, setWorkspaceMembers] = useState([])
+  const [awarenessStatesTick, setAwarenessStatesTick] = useState(0)
   const lastSavedTitleRef = useRef("")
   const lastAutoSnapshotTextRef = useRef("")
   const isProgrammaticScrollRef = useRef(0)
@@ -400,13 +412,17 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     const loadContent = async () => {
       const { data, error } = await supabase
         .from("documents")
-        .select("title, content")
+        .select("title, content, workspace_id")
         .eq("id", docId)
         .single()
 
       if (error) {
         console.error("Error loading content:", error)
         return
+      }
+
+      if (data?.workspace_id) {
+        setWorkspaceId(data.workspace_id)
       }
 
       if (data?.title) {
@@ -884,6 +900,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
       if (!editor.isEditable) {
         setBubbleMenuPos(null)
         setSlashMenu(null)
+        setMentionMenu(null)
         return
       }
       const { from, to, empty, $from } = editor.state.selection
@@ -917,14 +934,33 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
               from: rangeStart,
               to: from,
             })
+            setMentionMenu(null)
           } catch {
             setSlashMenu(null)
           }
         } else {
           setSlashMenu(null)
+          const activeMention = parseActiveMention(textBefore)
+          if (activeMention) {
+            try {
+              const coords = editor.view.coordsAtPos(from)
+              setMentionMenu({
+                top: coords.bottom + 8,
+                left: Math.min(coords.left, window.innerWidth - 260),
+                query: activeMention.query,
+                from: from - activeMention.rawLength,
+                to: from,
+              })
+            } catch {
+              setMentionMenu(null)
+            }
+          } else {
+            setMentionMenu(null)
+          }
         }
       } else {
         setSlashMenu(null)
+        setMentionMenu(null)
       }
     }
 
@@ -1238,6 +1274,95 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     item.run(editor)
     setSlashMenu(null)
   }, [editor, slashMenu])
+
+  // Load document collaborators + workspace members + live peers for @mention autocomplete
+  useEffect(() => {
+    if (!docId) return
+    let active = true
+    supabase
+      .rpc("get_document_collaborators", { p_doc_id: docId })
+      .then(({ data }) => {
+        if (active && Array.isArray(data)) setDbCollaborators(data)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [docId])
+
+  useEffect(() => {
+    if (!workspaceId) {
+      setWorkspaceMembers([])
+      return
+    }
+    let active = true
+    supabase
+      .from("workspace_members")
+      .select("*")
+      .eq("workspace_id", workspaceId)
+      .then(({ data }) => {
+        if (active && Array.isArray(data)) setWorkspaceMembers(data)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [workspaceId])
+
+  useEffect(() => {
+    if (!provider?.awareness) return
+    const bump = () => setAwarenessStatesTick((t) => t + 1)
+    bump()
+    provider.awareness.on("change", bump)
+    return () => {
+      provider.awareness.off("change", bump)
+    }
+  }, [provider])
+
+  const mentionCandidates = useMemo(() => {
+    return mergeMentionCandidates({
+      dbCollaborators,
+      workspaceMembers,
+      awarenessStates: provider?.awareness?.getStates() || null,
+      localClientId: provider?.awareness?.clientID ?? null,
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dbCollaborators, workspaceMembers, provider, awarenessStatesTick])
+
+  const filteredMentionItems = mentionMenu
+    ? filterMentionCandidates(mentionCandidates, mentionMenu.query, 6)
+    : []
+
+  const executeMention = useCallback(
+    (candidate) => {
+      if (!editor || !mentionMenu || !candidate) return
+      const label = candidate.label || candidate.email
+      if (!label) return
+
+      editor
+        .chain()
+        .focus()
+        .deleteRange({ from: mentionMenu.from, to: mentionMenu.to })
+        .insertContent([
+          { type: "text", marks: [{ type: "bold" }], text: `@${label}` },
+          { type: "text", text: " " },
+        ])
+        .run()
+
+      setMentionMenu(null)
+      dispatchMentionNotifications({
+        ydoc,
+        documentId: docId,
+        documentTitle: currentTitle || "Untitled Document",
+        senderId: user?.id || "local-user",
+        senderName: collaboratorIdentity.name || user?.email || "Collaborator",
+        candidates: [candidate],
+        sourceLabel: "document",
+      }).catch(() => {})
+      showAlert(`Tagged @${label}`, "success", 2000)
+    },
+    [editor, mentionMenu, ydoc, docId, currentTitle, user?.id, user?.email, collaboratorIdentity.name]
+  )
 
   const commitInlineTitle = async () => {
     const trimmed = currentTitle.trim() || "Untitled Document"
@@ -2690,6 +2815,13 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         onDismiss={() => setSlashMenu(null)}
       />
 
+      <MentionMenu
+        mentionMenu={mentionMenu}
+        items={filteredMentionItems}
+        onSelect={executeMention}
+        onDismiss={() => setMentionMenu(null)}
+      />
+
       <EditorStatusBar
         words={docStats.words}
         chars={docStats.chars}
@@ -2877,9 +3009,12 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         isOpen={showPeerChat}
         onClose={() => setShowPeerChat(false)}
         ydoc={ydoc}
+        documentId={docId}
+        documentTitle={currentTitle}
         senderName={collaboratorIdentity.name || user?.email || "Collaborator"}
         senderColor={collaboratorIdentity.color || "#0f766e"}
         senderId={user?.id || "local-user"}
+        mentionCandidates={mentionCandidates}
       />
       <div className="alert-container">
         {alerts.map(alert => (

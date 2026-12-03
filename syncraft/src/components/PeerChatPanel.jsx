@@ -1,5 +1,10 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { MessageCircle, Send, X } from "lucide-react";
+import {
+  dispatchMentionNotifications,
+  filterMentionCandidates,
+  parseActiveMention,
+} from "../utils/mentions";
 import "./CollaborationPanels.css";
 
 function createChatMessageId() {
@@ -22,13 +27,31 @@ export default function PeerChatPanel({
   isOpen,
   onClose,
   ydoc,
+  documentId = null,
+  documentTitle = "Untitled Document",
   senderName = "Collaborator",
   senderColor = "#0f766e",
   senderId = "local-user",
+  mentionCandidates = [],
 }) {
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState("");
   const listEndRef = useRef(null);
+
+  const activeMention = useMemo(() => parseActiveMention(draft), [draft]);
+  const mentionMatches = useMemo(() => {
+    if (!activeMention) return [];
+    return filterMentionCandidates(mentionCandidates, activeMention.query, 5);
+  }, [mentionCandidates, activeMention]);
+
+  const insertChatMention = (candidate) => {
+    const label = candidate?.label || candidate?.email;
+    if (!label || !activeMention) return;
+    setDraft((prev) => {
+      const cut = prev.slice(0, prev.length - activeMention.rawLength);
+      return `${cut}@${label} `;
+    });
+  };
 
   useEffect(() => {
     if (!ydoc) {
@@ -73,18 +96,38 @@ export default function PeerChatPanel({
       },
     ]);
     setDraft("");
+
+    if (documentId && Array.isArray(mentionCandidates) && mentionCandidates.length > 0) {
+      const lowerText = text.toLowerCase();
+      const matched = mentionCandidates.filter((c) => {
+        const lbl = String(c?.label || "").trim().toLowerCase();
+        return lbl && lowerText.includes(`@${lbl}`);
+      });
+      if (matched.length > 0) {
+        dispatchMentionNotifications({
+          ydoc,
+          documentId,
+          documentTitle,
+          senderId,
+          senderName: senderName || "Collaborator",
+          candidates: matched,
+          excerpt: text,
+          sourceLabel: "peer chat",
+        }).catch(() => {});
+      }
+    }
   };
 
   return (
-    <aside className="collab-drawer peer-chat-drawer" aria-label="Live Peer Chat">
-      <div className="collab-drawer-header">
-        <div className="collab-drawer-title">
+    <aside className="editor-side-panel peer-chat-drawer" aria-label="Live Peer Chat">
+      <div className="side-panel-header">
+        <div className="side-panel-title">
           <MessageCircle size={18} />
           <h3>Peer Chat ({messages.length})</h3>
         </div>
         <button
           type="button"
-          className="collab-close-btn"
+          className="side-panel-close"
           onClick={onClose}
           aria-label="Close peer chat"
         >
@@ -92,13 +135,13 @@ export default function PeerChatPanel({
         </button>
       </div>
 
-      <p className="collab-context-banner">
+      <p className="side-panel-readonly-note" style={{ margin: 0 }}>
         Synced live with everyone in this document via CRDT.
       </p>
 
-      <div className="collab-drawer-body peer-chat-list">
+      <div className="side-panel-list peer-chat-list">
         {messages.length === 0 ? (
-          <p className="collab-empty">
+          <p className="side-empty">
             No messages yet. Say hello or coordinate edits live with peers!
           </p>
         ) : (
@@ -139,18 +182,34 @@ export default function PeerChatPanel({
         <div ref={listEndRef} />
       </div>
 
+      {mentionMatches.length > 0 && (
+        <ul
+          className="mention-suggestions peer-chat-mentions"
+          role="listbox"
+          aria-label="Chat mention suggestions"
+        >
+          {mentionMatches.map((m) => (
+            <li key={m.id || m.label}>
+              <button type="button" onClick={() => insertChatMention(m)}>
+                @{m.label}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
       <form className="peer-chat-composer" onSubmit={handleSend}>
         <input
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="Message collaborators…"
+          placeholder="Message collaborators… type @ to tag"
           aria-label="Chat message"
           maxLength={500}
         />
         <button
           type="submit"
-          className="collab-primary-btn"
+          className="comment-submit-btn"
           disabled={!draft.trim()}
           aria-label="Send chat message"
         >

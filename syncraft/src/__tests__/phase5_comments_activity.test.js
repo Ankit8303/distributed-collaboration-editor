@@ -66,6 +66,12 @@ jest.mock("../components/supabase_client", () => ({
 }));
 
 import { extractMentions } from "../utils/activity";
+import {
+  filterMentionCandidates,
+  mergeMentionCandidates,
+  parseActiveMention,
+} from "../utils/mentions";
+import MentionMenu from "../components/MentionMenu";
 import CommentsPanel from "../components/CommentsPanel";
 import ActivityFeedPanel from "../components/ActivityFeedPanel";
 
@@ -312,5 +318,42 @@ describe("Phase 5 — Comments, Replies, @Mentions, Resolve & Activity Feed (F34
     );
 
     expect(await screen.findByText(/commented: "Review this section"/i)).toBeInTheDocument();
+  });
+
+  test("parseActiveMention, mergeMentionCandidates, and MentionMenu handle inline @tagging", () => {
+    expect(parseActiveMention("Hello @am")).toEqual({ query: "am", rawLength: 3 });
+    expect(parseActiveMention("Hey @Copper Wolf ")).toBeNull();
+    expect(parseActiveMention("alice@example.com")).toBeNull();
+
+    const awarenessStates = new Map([
+      [1, { user: { name: "Self User", color: "#0f766e" } }],
+      [2, { user: { name: "Amber Owl", color: "#2563eb" } }],
+    ]);
+
+    const merged = mergeMentionCandidates({
+      dbCollaborators: [{ user_id: "u-bob", email: "bob@example.com", role: "editor" }],
+      workspaceMembers: [{ id: "m-1", user_email: "maya@team.dev", role: "member" }],
+      awarenessStates,
+      localClientId: 1,
+    });
+
+    const filtered = filterMentionCandidates(merged, "am");
+    expect(filtered.map((c) => c.label)).toContain("Amber Owl");
+    expect(merged.map((c) => c.label)).toEqual(
+      expect.arrayContaining(["Amber Owl", "bob@example.com", "maya@team.dev", "everyone"])
+    );
+
+    const onSelect = jest.fn();
+    render(
+      <MentionMenu
+        mentionMenu={{ top: 100, left: 120, query: "", from: 0, to: 1 }}
+        items={merged.slice(0, 2)}
+        onSelect={onSelect}
+        onDismiss={jest.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("option", { name: /@Amber Owl/i }));
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ label: "Amber Owl" }));
   });
 });

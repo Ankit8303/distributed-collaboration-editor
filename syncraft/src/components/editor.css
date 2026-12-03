@@ -1176,7 +1176,7 @@ col {
 
 .following-peer-pill {
   position: fixed;
-  top: 72px;
+  top: 118px;
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;
@@ -1234,9 +1234,9 @@ col {
 
 .doc-outline-sidebar {
   position: sticky;
-  top: 84px;
+  top: 120px;
   width: 240px;
-  max-height: calc(100vh - 130px);
+  max-height: calc(100vh - 170px);
   overflow-y: auto;
   flex-shrink: 0;
   margin-top: 2rem;
@@ -1386,4 +1386,12 @@ col {
   font-size: 0.76rem;
   font-weight: 600;
   cursor: pointer;
+}
+
+.mention-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 0.45rem;
 }

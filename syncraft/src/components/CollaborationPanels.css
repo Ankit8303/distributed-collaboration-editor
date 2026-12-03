@@ -1,6 +1,6 @@
 .editor-side-panel {
   position: fixed;
-  top: 64px;
+  top: 108px;
   right: 0;
   bottom: 28px;
   width: min(360px, 100vw);
@@ -371,4 +371,8 @@
   background: var(--bg-canvas, #ffffff);
   color: var(--text-primary, #0f172a);
   font-size: 0.86rem;
+}
+
+.peer-chat-mentions {
+  margin: 0 0.9rem 0.4rem;
 }

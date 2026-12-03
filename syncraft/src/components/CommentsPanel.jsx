@@ -186,6 +186,25 @@ export default function CommentsPanel({
     }));
   };
 
+  const replyMentionQuery = useMemo(() => {
+    const match = replyBody.match(/(?:^|\s)@([a-zA-Z0-9._ -]*)$/);
+    return match ? match[1].toLowerCase() : null;
+  }, [replyBody]);
+
+  const replyMentionMatches = useMemo(() => {
+    if (replyMentionQuery === null) return [];
+    return allMentionCandidates
+      .filter((c) => (c.email || "").toLowerCase().includes(replyMentionQuery))
+      .slice(0, 5);
+  }, [allMentionCandidates, replyMentionQuery]);
+
+  const insertReplyMention = (email) => {
+    setReplyBody((prev) => prev.replace(/(?:^|\s)@([a-zA-Z0-9._ -]*)$/, (m) => {
+      const lead = m.startsWith(" ") ? " " : "";
+      return `${lead}@${email} `;
+    }));
+  };
+
   const pushYjsNotification = useCallback(
     (payload) => {
       if (!ydoc) return;
@@ -618,9 +637,20 @@ export default function CommentsPanel({
                           handleReplySubmit(thread);
                         }
                       }}
-                      placeholder="Write a reply..."
+                      placeholder="Write a reply... type @ to tag"
                       aria-label={`Reply to ${thread.author_email}`}
                     />
+                    {replyMentionMatches.length > 0 && (
+                      <ul className="mention-suggestions" role="listbox" aria-label="Reply mention suggestions">
+                        {replyMentionMatches.map((m) => (
+                          <li key={m.user_id || m.email}>
+                            <button type="button" onClick={() => insertReplyMention(m.email)}>
+                              @{m.email}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                     <button
                       type="button"
                       className="comment-submit-btn"
