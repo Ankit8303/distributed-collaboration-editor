@@ -1,6 +1,11 @@
 import React from "react";
 import "@testing-library/jest-dom";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+
+if (!global.crypto) {
+  global.crypto = require("node:crypto").webcrypto;
+}
+const Y = require("yjs");
 
 const mockCommentsOrder = jest.fn();
 const mockCommentInsertSingle = jest.fn();
@@ -177,6 +182,100 @@ describe("Phase 5 — Comments, Replies, @Mentions, Resolve & Activity Feed (F34
     expect(await screen.findByText("Review this section")).toBeInTheDocument();
     expect(screen.queryByLabelText("New comment")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /resolve/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/view-only access/i)).toBeInTheDocument();
+  });
+
+  test("CommentsPanel & ActivityFeedPanel sync across peers via Yjs and mention live awareness peers", async () => {
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+    const syncDocs = () => {
+      Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+      Y.applyUpdate(docA, Y.encodeStateAsUpdate(docB));
+    };
+
+    const awarenessStates = new Map([
+      [1, { user: { name: "Cobalt Fox", color: "#1d4ed8" } }],
+      [2, { user: { name: "Amber Owl", color: "#b45309" } }],
+    ]);
+    const mockProvider = {
+      awareness: {
+        clientID: 1,
+        getStates: () => awarenessStates,
+        on: jest.fn(),
+        off: jest.fn(),
+      },
+    };
+
+    render(
+      <CommentsPanel
+        isOpen={true}
+        onClose={jest.fn()}
+        documentId="doc-1"
+        documentTitle="Master Plan"
+        user={{ id: "local-user", email: "user@codraft.local" }}
+        authorName="Cobalt Fox"
+        canComment={true}
+        ydoc={docA}
+        provider={mockProvider}
+      />
+    );
+
+    const composer = await screen.findByLabelText("New comment");
+    fireEvent.change(composer, { target: { value: "Hey @amb" } });
+    expect(await screen.findByRole("button", { name: /@amber owl/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /@amber owl/i }));
+    expect(composer.value).toContain("@Amber Owl ");
+
+    fireEvent.change(composer, { target: { value: "Hey @Amber Owl review this!" } });
+    fireEvent.click(screen.getByRole("button", { name: /post comment/i }));
+
+    await waitFor(() => {
+      expect(docA.getMap("codraft-comments").size).toBeGreaterThanOrEqual(1);
+    });
+
+    // Sync Yjs state to peer B and render peer B's panels
+    syncDocs();
+    mockCommentsOrder.mockResolvedValueOnce({ data: [], error: null });
+    mockActivitiesLimit.mockResolvedValueOnce({ data: [], error: null });
+
+    render(
+      <CommentsPanel
+        isOpen={true}
+        onClose={jest.fn()}
+        documentId="doc-1"
+        documentTitle="Master Plan"
+        user={{ id: "local-user", email: "user@codraft.local" }}
+        authorName="Amber Owl"
+        canComment={true}
+        ydoc={docB}
+      />
+    );
+
+    expect(await screen.findByText("Hey @Amber Owl review this!")).toBeInTheDocument();
+    expect(screen.getByText("Cobalt Fox")).toBeInTheDocument();
+
+    render(
+      <ActivityFeedPanel
+        isOpen={true}
+        onClose={jest.fn()}
+        documentId="doc-1"
+        ydoc={docB}
+      />
+    );
+
+    expect(
+      await screen.findByText(/Cobalt Fox commented: "Hey @Amber Owl review this!"/i)
+    ).toBeInTheDocument();
+
+    // Verify notification was pushed to Yjs for Amber Owl
+    const notifs = Array.from(docB.getMap("codraft-notifications").values());
+    expect(notifs.some((n) => n.target_name === "Amber Owl" && n.event_type === "mention")).toBe(true);
+
+    act(() => {
+      docA.destroy();
+      docB.destroy();
+    });
   });
 
   test("F39: ActivityFeedPanel renders chronological activity items", async () => {

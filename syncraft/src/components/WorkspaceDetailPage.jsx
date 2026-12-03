@@ -208,18 +208,14 @@ export default function WorkspaceDetailPage({ user }) {
     setError("");
     setStatusMsg("");
 
-    const { data: resolvedUserData, error: rpcErr } = await supabase.rpc(
+    const { data: resolvedUserData } = await supabase.rpc(
       "get_user_by_email",
       { user_email: trimmed }
     );
-    const resolvedUserId = Array.isArray(resolvedUserData)
-      ? resolvedUserData[0]?.id
-      : resolvedUserData;
-
-    if (rpcErr || !resolvedUserId) {
-      setError("No registered user found with email " + trimmed);
-      return;
-    }
+    const resolvedUserId =
+      (Array.isArray(resolvedUserData)
+        ? resolvedUserData[0]?.id
+        : resolvedUserData) || `member:${trimmed}`;
 
     const { data, error: insertErr } = await supabase
       .from("workspace_members")

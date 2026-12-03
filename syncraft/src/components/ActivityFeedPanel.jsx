@@ -3,10 +3,29 @@ import { supabase } from "./supabase_client";
 import { Activity, X } from "lucide-react";
 import "./CollaborationPanels.css";
 
-export default function ActivityFeedPanel({ isOpen, onClose, documentId }) {
+export default function ActivityFeedPanel({ isOpen, onClose, documentId, ydoc = null }) {
   const [activities, setActivities] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  const mergeActivities = useCallback((baseRows, mapObj) => {
+    const byId = new Map();
+    (baseRows || []).forEach((item) => {
+      if (item?.id) byId.set(item.id, item);
+    });
+    if (mapObj) {
+      mapObj.forEach((item, key) => {
+        if (!item) return;
+        const id = item.id || key;
+        if (!byId.has(id)) {
+          byId.set(id, { ...item, id });
+        }
+      });
+    }
+    return Array.from(byId.values())
+      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+      .slice(0, 40);
+  }, []);
 
   const loadActivities = useCallback(async () => {
     if (!documentId) return;
@@ -29,13 +48,30 @@ export default function ActivityFeedPanel({ isOpen, onClose, documentId }) {
       return;
     }
 
-    setActivities(data || []);
+    const dbRows = data || [];
+    const actMap = ydoc ? ydoc.getMap("codraft-activities") : null;
+    if (actMap && dbRows.length > 0) {
+      dbRows.forEach((row) => {
+        if (row?.id && !actMap.has(row.id)) {
+          actMap.set(row.id, row);
+        }
+      });
+    }
+
+    setActivities(mergeActivities(dbRows, actMap));
     setLoading(false);
-  }, [documentId]);
+  }, [documentId, ydoc, mergeActivities]);
 
   useEffect(() => {
     if (!isOpen || !documentId) return;
     loadActivities();
+
+    const actMap = ydoc ? ydoc.getMap("codraft-activities") : null;
+    const handleYjsActivity = () => {
+      if (!actMap) return;
+      setActivities((prev) => mergeActivities(prev, actMap));
+    };
+    actMap?.observe(handleYjsActivity);
 
     const channel = supabase
       .channel(`doc-activity-${documentId}`)
@@ -49,16 +85,21 @@ export default function ActivityFeedPanel({ isOpen, onClose, documentId }) {
         },
         (payload) => {
           if (payload?.new) {
-            setActivities((prev) => [payload.new, ...prev.slice(0, 39)]);
+            setActivities((prev) =>
+              prev.some((a) => a.id === payload.new.id)
+                ? prev
+                : [payload.new, ...prev.slice(0, 39)]
+            );
           }
         }
       )
       .subscribe();
 
     return () => {
+      actMap?.unobserve(handleYjsActivity);
       supabase.removeChannel(channel);
     };
-  }, [isOpen, documentId, loadActivities]);
+  }, [isOpen, documentId, loadActivities, ydoc, mergeActivities]);
 
   if (!isOpen) return null;
 

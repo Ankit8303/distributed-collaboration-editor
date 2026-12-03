@@ -74,6 +74,14 @@
   font-size: 0.82rem;
 }
 
+.side-panel-readonly-note {
+  padding: 0.65rem 1rem;
+  border-bottom: 1px solid var(--border-default, #e2e8f0);
+  font-size: 0.8rem;
+  color: var(--text-muted, #64748b);
+  background: var(--bg-subtle, #f1f5f9);
+}
+
 .comment-composer {
   padding: 0.85rem 1rem;
   border-bottom: 1px solid var(--border-default, #e2e8f0);

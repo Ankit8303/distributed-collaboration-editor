@@ -262,7 +262,7 @@ export default function Documents({ defaultTab = "all", user: propUser = null })
               .order("created_at", { ascending: false });
 
             if (colDocsError) throw colDocsError;
-            setColDocs((colDocsData || []).filter((d) => !d.deleted_at));
+            setColDocs((colDocsData || []).filter((d) => !d.deleted_at && d.owner_id !== authUser.id));
           }
         }
 

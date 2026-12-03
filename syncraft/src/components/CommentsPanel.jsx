@@ -14,11 +14,15 @@ export default function CommentsPanel({
   documentId,
   documentTitle,
   user,
+  authorName = "",
   canComment,
   selectedQuote = "",
+  ydoc = null,
+  provider = null,
 }) {
   const [comments, setComments] = useState([]);
   const [collaborators, setCollaborators] = useState([]);
+  const [livePeers, setLivePeers] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("open");
@@ -26,6 +30,29 @@ export default function CommentsPanel({
   const [replyTargetId, setReplyTargetId] = useState(null);
   const [replyBody, setReplyBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  const displayAuthor =
+    authorName || user?.user_metadata?.full_name || user?.email || "Collaborator";
+
+  const mergeComments = useCallback((baseRows, mapObj) => {
+    const byId = new Map();
+    (baseRows || []).forEach((item) => {
+      if (item?.id) byId.set(item.id, item);
+    });
+    if (mapObj) {
+      mapObj.forEach((item, key) => {
+        if (!item) return;
+        const id = item.id || key;
+        const prev = byId.get(id);
+        if (!prev || (item.resolved_at && !prev.resolved_at) || item.updated_at > prev.updated_at) {
+          byId.set(id, { ...item, id });
+        }
+      });
+    }
+    return Array.from(byId.values()).sort((a, b) =>
+      String(a.created_at || "").localeCompare(String(b.created_at || ""))
+    );
+  }, []);
 
   const loadComments = useCallback(async () => {
     if (!documentId) return;
@@ -47,9 +74,19 @@ export default function CommentsPanel({
       return;
     }
 
-    setComments(data || []);
+    const dbRows = data || [];
+    const commentsMap = ydoc ? ydoc.getMap("codraft-comments") : null;
+    if (commentsMap && dbRows.length > 0) {
+      dbRows.forEach((row) => {
+        if (row?.id && !commentsMap.has(row.id)) {
+          commentsMap.set(row.id, row);
+        }
+      });
+    }
+
+    setComments(mergeComments(dbRows, commentsMap));
     setLoading(false);
-  }, [documentId]);
+  }, [documentId, ydoc, mergeComments]);
 
   const loadMentionCandidates = useCallback(async () => {
     if (!documentId) return;
@@ -62,9 +99,40 @@ export default function CommentsPanel({
   }, [documentId]);
 
   useEffect(() => {
+    if (!provider?.awareness) {
+      setLivePeers([]);
+      return;
+    }
+    const syncPeers = () => {
+      const localClientId = provider.awareness.clientID;
+      const peers = [];
+      provider.awareness.getStates().forEach((state, clientId) => {
+        if (clientId === localClientId) return;
+        const name = state?.user?.name;
+        if (name && !peers.some((p) => p.email.toLowerCase() === name.toLowerCase())) {
+          peers.push({ user_id: `peer-${clientId}`, email: name, role: "editor", isLivePeer: true });
+        }
+      });
+      setLivePeers(peers);
+    };
+    syncPeers();
+    provider.awareness.on("change", syncPeers);
+    return () => {
+      provider.awareness.off("change", syncPeers);
+    };
+  }, [provider]);
+
+  useEffect(() => {
     if (!isOpen || !documentId) return;
     loadComments();
     loadMentionCandidates();
+
+    const commentsMap = ydoc ? ydoc.getMap("codraft-comments") : null;
+    const handleYjsCommentsChange = () => {
+      if (!commentsMap) return;
+      setComments((prev) => mergeComments(prev, commentsMap));
+    };
+    commentsMap?.observe(handleYjsCommentsChange);
 
     const channel = supabase
       .channel(`doc-comments-${documentId}`)
@@ -83,66 +151,131 @@ export default function CommentsPanel({
       .subscribe();
 
     return () => {
+      commentsMap?.unobserve(handleYjsCommentsChange);
       supabase.removeChannel(channel);
     };
-  }, [isOpen, documentId, loadComments, loadMentionCandidates]);
+  }, [isOpen, documentId, loadComments, loadMentionCandidates, ydoc, mergeComments]);
+
+  const allMentionCandidates = useMemo(() => {
+    const merged = [...collaborators];
+    livePeers.forEach((peer) => {
+      if (!merged.some((c) => String(c.email || "").toLowerCase() === peer.email.toLowerCase())) {
+        merged.push(peer);
+      }
+    });
+    return merged;
+  }, [collaborators, livePeers]);
 
   // Compute active @mention query in composer
   const mentionQuery = useMemo(() => {
-    const match = newBody.match(/(?:^|\s)@([a-zA-Z0-9._-]*)$/);
+    const match = newBody.match(/(?:^|\s)@([a-zA-Z0-9._ -]*)$/);
     return match ? match[1].toLowerCase() : null;
   }, [newBody]);
 
   const mentionMatches = useMemo(() => {
     if (mentionQuery === null) return [];
-    return collaborators
+    return allMentionCandidates
       .filter((c) => (c.email || "").toLowerCase().includes(mentionQuery))
       .slice(0, 5);
-  }, [collaborators, mentionQuery]);
+  }, [allMentionCandidates, mentionQuery]);
 
   const insertMention = (email) => {
-    setNewBody((prev) => prev.replace(/(?:^|\s)@([a-zA-Z0-9._-]*)$/, (m) => {
+    setNewBody((prev) => prev.replace(/(?:^|\s)@([a-zA-Z0-9._ -]*)$/, (m) => {
       const lead = m.startsWith(" ") ? " " : "";
       return `${lead}@${email} `;
     }));
   };
 
+  const pushYjsNotification = useCallback(
+    (payload) => {
+      if (!ydoc) return;
+      try {
+        const id =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `notif-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+        ydoc.getMap("codraft-notifications").set(id, {
+          id,
+          document_id: documentId,
+          document_title: documentTitle || "Untitled Document",
+          sender_id: user?.id || "local-user",
+          sender_email: displayAuthor,
+          link: `/collab/${documentId}`,
+          is_read: false,
+          created_at: new Date().toISOString(),
+          ...payload,
+        });
+      } catch {
+        // ignore Yjs notification sync errors
+      }
+    },
+    [ydoc, documentId, documentTitle, user?.id, displayAuthor]
+  );
+
   const notifyMentionedUsers = async (bodyText, eventType, parentComment) => {
     const mentions = extractMentions(bodyText);
-    const notifiedIds = new Set();
+    const notifiedKeys = new Set();
+    const lowerBody = String(bodyText || "").toLowerCase();
 
-    for (const token of mentions) {
-      const target = collaborators.find(
-        (c) =>
-          c.email?.toLowerCase() === token ||
-          c.email?.toLowerCase().startsWith(token + "@")
+    for (const candidate of allMentionCandidates) {
+      const label = String(candidate.email || "").trim();
+      const lowerLabel = label.toLowerCase();
+      if (!lowerLabel) continue;
+
+      const matchedToken = mentions.some(
+        (token) => lowerLabel === token || lowerLabel.startsWith(token + "@")
       );
-      if (target?.user_id && target.user_id !== user?.id) {
-        notifiedIds.add(target.user_id);
-        await sendUserNotification({
-          recipientId: target.user_id,
-          senderId: user?.id,
-          senderEmail: user?.email,
-          documentId,
-          documentTitle,
-          role: target.role || "collaborator",
-          eventType: "mention",
-          message: `${user?.email} mentioned you in "${documentTitle || "Untitled Document"}": ${bodyText.slice(0, 90)}`,
-        });
+      const matchedFullName = lowerBody.includes(`@${lowerLabel}`);
+
+      if ((matchedToken || matchedFullName) && !notifiedKeys.has(lowerLabel)) {
+        notifiedKeys.add(lowerLabel);
+        if (candidate.user_id && candidate.user_id !== user?.id && !String(candidate.user_id).startsWith("peer-")) {
+          await sendUserNotification({
+            recipientId: candidate.user_id,
+            senderId: user?.id,
+            senderEmail: displayAuthor,
+            documentId,
+            documentTitle,
+            role: candidate.role || "collaborator",
+            eventType: "mention",
+            message: `${displayAuthor} mentioned you in "${documentTitle || "Untitled Document"}": ${bodyText.slice(0, 90)}`,
+          });
+        }
+        if (lowerLabel !== displayAuthor.toLowerCase()) {
+          pushYjsNotification({
+            target_name: label,
+            role: candidate.role || "collaborator",
+            event_type: "mention",
+            message: `${displayAuthor} mentioned you in "${documentTitle || "Untitled Document"}": ${bodyText.slice(0, 90)}`,
+          });
+        }
       }
     }
 
-    if (parentComment?.author_id && !notifiedIds.has(parentComment.author_id)) {
-      await sendUserNotification({
-        recipientId: parentComment.author_id,
-        senderId: user?.id,
-        senderEmail: user?.email,
-        documentId,
-        documentTitle,
-        role: "collaborator",
-        eventType: eventType || "reply",
-        message: `${user?.email} replied to your comment in "${documentTitle || "Untitled Document"}"`,
-      });
+    if (parentComment?.author_id && !notifiedKeys.has(String(parentComment.author_email || "").toLowerCase())) {
+      if (parentComment.author_id !== user?.id) {
+        await sendUserNotification({
+          recipientId: parentComment.author_id,
+          senderId: user?.id,
+          senderEmail: displayAuthor,
+          documentId,
+          documentTitle,
+          role: "collaborator",
+          eventType: eventType || "reply",
+          message: `${displayAuthor} replied to your comment in "${documentTitle || "Untitled Document"}"`,
+        });
+      }
+      if (
+        parentComment.author_email &&
+        parentComment.author_email.toLowerCase() !== displayAuthor.toLowerCase()
+      ) {
+        pushYjsNotification({
+          target_name: parentComment.author_email,
+          role: "collaborator",
+          event_type: eventType || "reply",
+          message: `${displayAuthor} replied to your comment in "${documentTitle || "Untitled Document"}"`,
+        });
+      }
     }
   };
 
@@ -162,7 +295,7 @@ export default function CommentsPanel({
           document_id: documentId,
           parent_id: null,
           author_id: user.id,
-          author_email: user.email || "Collaborator",
+          author_email: displayAuthor,
           quote: selectedQuote ? selectedQuote.slice(0, 180) : "",
           body: trimmed,
           mentions,
@@ -177,7 +310,10 @@ export default function CommentsPanel({
       return;
     }
 
-    setComments((prev) => [...prev, data]);
+    if (ydoc && data?.id) {
+      ydoc.getMap("codraft-comments").set(data.id, data);
+    }
+    setComments((prev) => (prev.some((c) => c.id === data.id) ? prev : [...prev, data]));
     setNewBody("");
     setSubmitting(false);
 
@@ -185,9 +321,10 @@ export default function CommentsPanel({
     await logDocumentActivity({
       documentId,
       actorId: user.id,
-      actorEmail: user.email,
+      actorEmail: displayAuthor,
       actionType: "comment_added",
-      summary: `${user.email || "Collaborator"} commented: "${trimmed.slice(0, 60)}"`,
+      summary: `${displayAuthor} commented: "${trimmed.slice(0, 60)}"`,
+      ydoc,
     });
   };
 
@@ -204,7 +341,7 @@ export default function CommentsPanel({
           document_id: documentId,
           parent_id: parentComment.id,
           author_id: user.id,
-          author_email: user.email || "Collaborator",
+          author_email: displayAuthor,
           body: trimmed,
           mentions: extractMentions(trimmed),
         },
@@ -218,7 +355,10 @@ export default function CommentsPanel({
       return;
     }
 
-    setComments((prev) => [...prev, data]);
+    if (ydoc && data?.id) {
+      ydoc.getMap("codraft-comments").set(data.id, data);
+    }
+    setComments((prev) => (prev.some((c) => c.id === data.id) ? prev : [...prev, data]));
     setReplyBody("");
     setReplyTargetId(null);
     setSubmitting(false);
@@ -227,9 +367,10 @@ export default function CommentsPanel({
     await logDocumentActivity({
       documentId,
       actorId: user.id,
-      actorEmail: user.email,
+      actorEmail: displayAuthor,
       actionType: "comment_replied",
-      summary: `${user.email || "Collaborator"} replied to a thread`,
+      summary: `${displayAuthor} replied to a thread`,
+      ydoc,
     });
   };
 
@@ -238,14 +379,19 @@ export default function CommentsPanel({
     const resolving = !comment.resolved_at;
     const nextResolvedAt = resolving ? new Date().toISOString() : null;
     const nextResolvedBy = resolving ? user.id : null;
+    const updatedComment = {
+      ...comment,
+      resolved_at: nextResolvedAt,
+      resolved_by: nextResolvedBy,
+      updated_at: new Date().toISOString(),
+    };
 
     setComments((prev) =>
-      prev.map((c) =>
-        c.id === comment.id
-          ? { ...c, resolved_at: nextResolvedAt, resolved_by: nextResolvedBy }
-          : c
-      )
+      prev.map((c) => (c.id === comment.id ? updatedComment : c))
     );
+    if (ydoc && comment.id) {
+      ydoc.getMap("codraft-comments").set(comment.id, updatedComment);
+    }
 
     const { error: updErr } = await supabase
       .from("document_comments")
@@ -261,9 +407,10 @@ export default function CommentsPanel({
     await logDocumentActivity({
       documentId,
       actorId: user.id,
-      actorEmail: user.email,
+      actorEmail: displayAuthor,
       actionType: resolving ? "comment_resolved" : "comment_reopened",
-      summary: `${user.email || "Collaborator"} ${resolving ? "resolved" : "reopened"} a comment thread`,
+      summary: `${displayAuthor} ${resolving ? "resolved" : "reopened"} a comment thread`,
+      ydoc,
     });
   };
 
@@ -322,7 +469,7 @@ export default function CommentsPanel({
         </div>
       )}
 
-      {canComment && (
+      {canComment ? (
         <form className="comment-composer" onSubmit={handleAddComment}>
           {selectedQuote && (
             <div className="comment-quote-preview">&ldquo;{selectedQuote}&rdquo;</div>
@@ -355,6 +502,10 @@ export default function CommentsPanel({
             {submitting ? "Posting..." : "Post Comment"}
           </button>
         </form>
+      ) : (
+        <div className="side-panel-readonly-note">
+          View-only access — commenting is disabled for viewers.
+        </div>
       )}
 
       <div className="side-panel-list">
@@ -445,6 +596,12 @@ export default function CommentsPanel({
                       type="text"
                       value={replyBody}
                       onChange={(e) => setReplyBody(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleReplySubmit(thread);
+                        }
+                      }}
                       placeholder="Write a reply..."
                       aria-label={`Reply to ${thread.author_email}`}
                     />

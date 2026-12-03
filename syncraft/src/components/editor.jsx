@@ -588,6 +588,56 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     }
   }, [provider, userInfo, docId])
 
+  // Receive real-time @mention / reply notifications broadcast over Yjs and persist locally for NotificationBell
+  const seenNotifIdsRef = useRef(new Set())
+  useEffect(() => {
+    if (!ydoc || !user?.id || isPublicGuest) return
+    const notifMap = ydoc.getMap("codraft-notifications")
+
+    const handleNotifs = () => {
+      const myNameLower = String(collaboratorIdentity.name || "").trim().toLowerCase()
+      notifMap.forEach((item, key) => {
+        if (!item) return
+        const id = item.id || key
+        if (seenNotifIdsRef.current.has(id)) return
+
+        const targetLower = String(item.target_name || "").trim().toLowerCase()
+        const senderLower = String(item.sender_email || "").trim().toLowerCase()
+        const isForMe = Boolean(targetLower && myNameLower && targetLower === myNameLower)
+        if (!isForMe || senderLower === myNameLower) return
+
+        seenNotifIdsRef.current.add(id)
+        supabase
+          .from("notifications")
+          .upsert(
+            {
+              id,
+              recipient_id: user.id,
+              sender_id: item.sender_id || null,
+              sender_email: item.sender_email || "Collaborator",
+              document_id: item.document_id || docId,
+              document_title: item.document_title || currentTitle || "Untitled Document",
+              role: item.role || "collaborator",
+              event_type: item.event_type || "mention",
+              message: item.message || "",
+              link: item.link || `/collab/${docId}`,
+              is_read: false,
+              created_at: item.created_at || new Date().toISOString(),
+            },
+            { onConflict: "id" }
+          )
+          .then(() => {})
+          .catch(() => {})
+      })
+    }
+
+    handleNotifs()
+    notifMap.observe(handleNotifs)
+    return () => {
+      notifMap.unobserve(handleNotifs)
+    }
+  }, [ydoc, user?.id, isPublicGuest, collaboratorIdentity.name, docId, currentTitle])
+
   // ✅ Memoize extensions - will only recreate if dependencies change
   const extensions = useMemo(() => {
     console.log("📦 Creating extensions array")
@@ -881,6 +931,14 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     } else {
       lastSavedTitleRef.current = trimmed
       ydoc?.getMap("codraft-meta")?.set("title", trimmed)
+      logDocumentActivity({
+        documentId: docId,
+        actorId: user?.id,
+        actorEmail: collaboratorIdentity.name || user?.email,
+        actionType: "document_renamed",
+        summary: `${collaboratorIdentity.name || "Collaborator"} renamed document to "${trimmed}"`,
+        ydoc,
+      })
       showAlert("Title updated", "success", 2000)
     }
   }
@@ -992,19 +1050,15 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
 
   async function saveDocument(docId, ydoc) {
     try {
-      const { data: docData, error: fetchError } = await supabase
+      const { data: docData } = await supabase
         .from("documents")
         .select("title")
         .eq("id", docId)
-        .single()
+        .maybeSingle()
 
-      if (fetchError) {
-        console.error("Error fetching document title:", fetchError)
-        return
-      }
-
-      if (docData?.title === "Untitled Document") {
-        setCurrentTitle(docData.title)
+      const resolvedTitle = docData?.title || currentTitle || "Untitled Document"
+      if (resolvedTitle === "Untitled Document") {
+        setCurrentTitle(resolvedTitle)
         setShowRenameModal(true)
         setMobileMenuOpen(false)
         return
@@ -1013,25 +1067,52 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
       const update = Y.encodeStateAsUpdate(ydoc)
       const base64 = uint8ToBase64(update)
 
-      const { error } = await supabase
-        .from("documents")
-        .update({ content: base64 })
-        .eq("id", docId)
+      let error = null
+      if (docData) {
+        const res = await supabase
+          .from("documents")
+          .update({ content: base64 })
+          .eq("id", docId)
+        error = res.error
+      } else {
+        const res = await supabase
+          .from("documents")
+          .upsert(
+            {
+              id: docId,
+              title: resolvedTitle,
+              owner_id: user?.id || "local-user",
+              content: base64,
+            },
+            { onConflict: "id" }
+          )
+        error = res.error
+      }
 
       if (error) {
         console.error("Error saving document:", error)
         showAlert("Failed to save document.", "error")
       } else {
         showAlert("Save successful", "success")
-        console.log("✅ Document saved to Supabase")
+        console.log("✅ Document saved")
         await saveSnapshot(docId, ydoc, {
           isAutoSave: true,
           userId: user?.id || null,
+          authorEmail: collaboratorIdentity.name || user?.email || null,
+        })
+        await logDocumentActivity({
+          documentId: docId,
+          actorId: user?.id,
+          actorEmail: collaboratorIdentity.name || user?.email,
+          actionType: "document_saved",
+          summary: `${collaboratorIdentity.name || "Collaborator"} saved the document`,
+          ydoc,
         })
       }
       setMobileMenuOpen(false)
     } catch (err) {
       console.error("Unexpected error saving doc:", err)
+      showAlert("Failed to save document.", "error")
     }
   }
   async function saveSnapshot(
@@ -1042,9 +1123,9 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     try {
       const update = Y.encodeStateAsUpdate(ydoc)
       const base64 = uint8ToBase64(update)
-      const resolvedAuthorEmail = authorEmail || user?.email || null
+      const resolvedAuthorEmail = authorEmail || collaboratorIdentity.name || user?.email || null
 
-      let { error } = await supabase
+      let { data: insertedRows, error } = await supabase
         .from("document_versions")
         .insert({
           doc_id: docId,
@@ -1054,16 +1135,21 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
           user_id: userId,
           author_email: resolvedAuthorEmail,
         })
+        .select()
 
       if (error && String(error.message || "").includes("author_email")) {
-        const retry = await supabase.from("document_versions").insert({
-          doc_id: docId,
-          snapshot: base64,
-          is_auto_save: isAutoSave,
-          version_name: versionName,
-          user_id: userId,
-        })
+        const retry = await supabase
+          .from("document_versions")
+          .insert({
+            doc_id: docId,
+            snapshot: base64,
+            is_auto_save: isAutoSave,
+            version_name: versionName,
+            user_id: userId,
+          })
+          .select()
         error = retry.error
+        insertedRows = retry.data
       }
 
       if (error) {
@@ -1075,6 +1161,26 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         }
         // For auto-saves, just log and continue
         return
+      }
+
+      const savedRow = Array.isArray(insertedRows) ? insertedRows[0] : insertedRows
+      if (ydoc && savedRow?.id) {
+        try {
+          ydoc.getMap("codraft-versions").set(savedRow.id, savedRow)
+        } catch {
+          // ignore Yjs version sync errors
+        }
+      }
+
+      if (!isAutoSave && versionName) {
+        await logDocumentActivity({
+          documentId: docId,
+          actorId: userId || user?.id,
+          actorEmail: resolvedAuthorEmail,
+          actionType: "version_saved",
+          summary: `${resolvedAuthorEmail || "Collaborator"} saved version "${versionName}"`,
+          ydoc,
+        })
       }
 
       console.log("✅ Snapshot saved", { isAutoSave, versionName })
@@ -1132,11 +1238,31 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         return
       }
 
-      const enriched = (data || []).map((v) => ({
-        ...v,
-        author_email:
-          v.author_email || (v.user_id && v.user_id === user?.id ? user.email : null),
-      }))
+      const byId = new Map()
+      ;(data || []).forEach((v) => {
+        if (v?.id) {
+          byId.set(v.id, {
+            ...v,
+            author_email:
+              v.author_email ||
+              (v.user_id && v.user_id === user?.id ? collaboratorIdentity.name || user.email : null),
+          })
+        }
+      })
+
+      if (ydoc) {
+        ydoc.getMap("codraft-versions").forEach((v, key) => {
+          if (!v) return
+          const id = v.id || key
+          if (!byId.has(id)) {
+            byId.set(id, { ...v, id })
+          }
+        })
+      }
+
+      const enriched = Array.from(byId.values()).sort((a, b) =>
+        String(b.created_at || "").localeCompare(String(a.created_at || ""))
+      )
       setVersions(enriched)
       setShowHistory(true)
     } catch (err) {
@@ -1148,15 +1274,16 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
 
   async function previewVersion(versionId) {
     try {
-      const { data, error } = await supabase
+      const { data } = await supabase
         .from("document_versions")
         .select("snapshot")
         .eq("id", versionId)
-        .single()
+        .maybeSingle()
 
-      if (error || !data?.snapshot) return ""
+      const snapshot = data?.snapshot || ydoc?.getMap("codraft-versions")?.get(versionId)?.snapshot
+      if (!snapshot) return ""
 
-      const binaryString = atob(data.snapshot)
+      const binaryString = atob(snapshot)
       const update = new Uint8Array(binaryString.length)
       for (let i = 0; i < binaryString.length; i++) {
         update[i] = binaryString.charCodeAt(i)
@@ -1184,15 +1311,16 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         .from("document_versions")
         .select("snapshot")
         .eq("id", versionId)
-        .single()
+        .maybeSingle()
 
-      if (error) {
+      const snapshot = data?.snapshot || ydoc?.getMap("codraft-versions")?.get(versionId)?.snapshot
+      if (error && !snapshot) {
         console.error("Error fetching snapshot:", error)
-        alert("Failed to load selected version.")
+        showAlert("Failed to load selected version.", "error")
         return
       }
 
-      if (!data?.snapshot) {
+      if (!snapshot) {
         showAlert("No snapshot data found.", "error")
         return
       }
@@ -1202,11 +1330,11 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         isAutoSave: true,
         versionName: "Before restore",
         userId: user?.id || null,
-        authorEmail: user?.email || null,
+        authorEmail: collaboratorIdentity.name || user?.email || null,
       })
 
       // Decode base64 → Uint8Array
-      const binaryString = atob(data.snapshot)
+      const binaryString = atob(snapshot)
       const update = new Uint8Array(binaryString.length)
       for (let i = 0; i < binaryString.length; i++) {
         update[i] = binaryString.charCodeAt(i)
@@ -1253,9 +1381,10 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
       logDocumentActivity({
         documentId: docId,
         actorId: user?.id,
-        actorEmail: user?.email,
+        actorEmail: collaboratorIdentity.name || user?.email,
         actionType: "version_restored",
-        summary: `${user?.email || "Collaborator"} restored a previous version`,
+        summary: `${collaboratorIdentity.name || "Collaborator"} restored a previous version`,
+        ydoc,
       })
       setShowHistory(false)
     } catch (err) {
@@ -1268,33 +1397,39 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
 
   const handleRenameAndSave = async (newTitle) => {
     try {
-      const { error: titleError } = await supabase
-        .from("documents")
-        .update({ title: newTitle })
-        .eq("id", docId)
-
-      if (titleError) {
-        throw titleError
-      }
-
-      console.log(`📝 Title updated to: ${newTitle}`)
-      ydoc?.getMap("codraft-meta")?.set("title", newTitle)
-
       const update = Y.encodeStateAsUpdate(ydoc)
       const base64 = uint8ToBase64(update)
 
-      const { error: contentError } = await supabase
+      const { error: upsertError } = await supabase
         .from("documents")
-        .update({ content: base64 })
-        .eq("id", docId)
+        .upsert(
+          {
+            id: docId,
+            owner_id: user?.id || "local-user",
+            title: newTitle,
+            content: base64,
+          },
+          { onConflict: "id" }
+        )
 
-      if (contentError) {
-        throw contentError
+      if (upsertError) {
+        throw upsertError
       }
 
-      showAlert("✅ Document renamed and saved successfully", "success")
-      console.log("✅ Document saved to Supabase")
+      setCurrentTitle(newTitle)
+      lastSavedTitleRef.current = newTitle
+      ydoc?.getMap("codraft-meta")?.set("title", newTitle)
 
+      await logDocumentActivity({
+        documentId: docId,
+        actorId: user?.id,
+        actorEmail: collaboratorIdentity.name || user?.email,
+        actionType: "document_renamed",
+        summary: `${collaboratorIdentity.name || "Collaborator"} saved document as "${newTitle}"`,
+        ydoc,
+      })
+
+      showAlert("✅ Document renamed and saved successfully", "success")
       setShowRenameModal(false)
     } catch (err) {
       console.error("Error saving document:", err)
@@ -1720,7 +1855,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
             <div className="group download-menu-wrapper">
               <button
                 className="icon-button"
-                onClick={() => setShowDownloadMenu(true)}
+                onClick={() => setShowDownloadMenu((prev) => !prev)}
                 title="Download Document"
               >
                 <MdDownload />
@@ -1974,6 +2109,34 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
               </div>
             </div>
 
+            {!isPublicGuest && (
+              <div className="mobile-menu-section">
+                <div className="mobile-menu-section-title">Collaboration</div>
+                <div className="mobile-menu-buttons">
+                  <button
+                    onClick={() => {
+                      setShowComments(true)
+                      setShowActivity(false)
+                      setMobileMenuOpen(false)
+                    }}
+                    className="mobile-menu-button"
+                  >
+                    <MessageSquare size={16} /> Comments
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowActivity(true)
+                      setShowComments(false)
+                      setMobileMenuOpen(false)
+                    }}
+                    className="mobile-menu-button"
+                  >
+                    <Activity size={16} /> Activity Feed
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="mobile-menu-section">
               <div className="mobile-menu-buttons">
                 <button onClick={() => { navigate('/'); setMobileMenuOpen(false); }} className="mobile-menu-button">
@@ -2134,6 +2297,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
               isAutoSave: false,
               versionName,
               userId: user?.id || null,
+              authorEmail: collaboratorIdentity.name || user?.email || null,
             })
           }}
           onCancel={() => setShowSaveVersionModal(false)}
@@ -2155,7 +2319,10 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         documentId={docId}
         documentTitle={currentTitle}
         user={user}
+        authorName={collaboratorIdentity.name}
         canComment={userRole === "owner" || userRole === "editor"}
+        ydoc={ydoc}
+        provider={provider}
         selectedQuote={
           editor && !editor.state.selection.empty
             ? editor.state.doc.textBetween(
@@ -2170,6 +2337,7 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
         isOpen={showActivity}
         onClose={() => setShowActivity(false)}
         documentId={docId}
+        ydoc={ydoc}
       />
       <div className="alert-container">
         {alerts.map(alert => (

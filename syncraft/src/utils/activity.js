@@ -15,23 +15,38 @@ export async function logDocumentActivity({
   actionType,
   summary,
   metadata = {},
+  ydoc = null,
 }) {
-  if (!actorId || !actionType || !summary) return;
+  if (!actorId || !actionType || !summary) return null;
+  const entry = {
+    id:
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `act-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+    document_id: documentId,
+    workspace_id: workspaceId,
+    actor_id: actorId,
+    actor_email: actorEmail || "",
+    action_type: actionType,
+    summary,
+    metadata,
+    created_at: new Date().toISOString(),
+  };
+
+  if (ydoc) {
+    try {
+      ydoc.getMap("codraft-activities").set(entry.id, entry);
+    } catch {
+      // ignore Yjs map sync errors
+    }
+  }
+
   try {
-    await supabase.from("document_activities").insert([
-      {
-        document_id: documentId,
-        workspace_id: workspaceId,
-        actor_id: actorId,
-        actor_email: actorEmail || "",
-        action_type: actionType,
-        summary,
-        metadata,
-      },
-    ]);
+    await supabase.from("document_activities").insert([entry]);
   } catch {
     // non-fatal best-effort audit trail
   }
+  return entry;
 }
 
 export async function sendUserNotification({
