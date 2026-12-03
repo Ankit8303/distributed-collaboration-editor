@@ -16,13 +16,24 @@ function formatRelativeTime(dateString) {
   return `${days}d ago`;
 }
 
-export default function NotificationBell({ user, variant = "toolbar" }) {
+export default function NotificationBell({ user, variant = "toolbar", localAuthorName = "" }) {
   const [notifications, setNotifications] = useState([]);
   const [open, setOpen] = useState(false);
   const [tableMissing, setTableMissing] = useState(false);
   const [toastNotif, setToastNotif] = useState(null);
   const wrapperRef = useRef(null);
   const navigate = useNavigate();
+
+  const isOwnNotification = useCallback(
+    (notif) => {
+      if (!localAuthorName || !notif?.sender_email) return false;
+      return (
+        String(notif.sender_email).trim().toLowerCase() ===
+        String(localAuthorName).trim().toLowerCase()
+      );
+    },
+    [localAuthorName]
+  );
 
   const fetchNotifications = useCallback(async () => {
     if (!user?.id) return;
@@ -41,8 +52,8 @@ export default function NotificationBell({ user, variant = "toolbar" }) {
     }
 
     setTableMissing(false);
-    if (data) setNotifications(data);
-  }, [user?.id]);
+    if (data) setNotifications(data.filter((n) => !isOwnNotification(n)));
+  }, [user?.id, isOwnNotification]);
 
   useEffect(() => {
     fetchNotifications();
@@ -64,7 +75,7 @@ export default function NotificationBell({ user, variant = "toolbar" }) {
           filter: `recipient_id=eq.${user.id}`,
         },
         (payload) => {
-          if (payload?.new) {
+          if (payload?.new && !isOwnNotification(payload.new)) {
             setNotifications((prev) =>
               prev.some((n) => n.id === payload.new.id) ? prev : [payload.new, ...prev]
             );
@@ -82,7 +93,7 @@ export default function NotificationBell({ user, variant = "toolbar" }) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [user?.id, variant]);
+  }, [user?.id, variant, isOwnNotification]);
 
   useEffect(() => {
     const handleOutside = (e) => {
@@ -124,7 +135,24 @@ export default function NotificationBell({ user, variant = "toolbar" }) {
         .eq("id", notif.id);
     }
     setOpen(false);
-    navigate(notif.link || `/collab/${notif.document_id}`);
+    const targetLink = notif.link || `/collab/${notif.document_id}`;
+    if (
+      notif.event_type === "comment" ||
+      notif.event_type === "mention" ||
+      notif.event_type === "reply"
+    ) {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("codraft-open-comments", {
+            detail: { documentId: notif.document_id },
+          })
+        );
+      }
+      const sep = targetLink.includes("?") ? "&" : "?";
+      navigate(`${targetLink}${sep}comments=open`);
+    } else {
+      navigate(targetLink);
+    }
   };
 
   const handleMarkAllRead = async () => {

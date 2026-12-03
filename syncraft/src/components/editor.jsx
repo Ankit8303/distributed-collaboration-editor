@@ -89,8 +89,9 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
   const [versions, setVersions] = useState([])
   const [isLoadingVersions, setIsLoadingVersions] = useState(false)
   const [showSaveVersionModal, setShowSaveVersionModal] = useState(false);
-  const [showComments, setShowComments] = useState(false);
+  const [showComments, setShowComments] = useState(() => searchParams.get("comments") === "open");
   const [showActivity, setShowActivity] = useState(false);
+  const [openCommentsCount, setOpenCommentsCount] = useState(0);
   const [currentFont, setCurrentFont] = useState('default')
   const [alerts, setAlerts] = useState([])
 
@@ -588,7 +589,83 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
     }
   }, [provider, userInfo, docId])
 
-  // Receive real-time @mention / reply notifications broadcast over Yjs and persist locally for NotificationBell
+  // Open comments automatically when navigating from a notification
+  useEffect(() => {
+    if (searchParams.get("comments") === "open") {
+      setShowComments(true)
+      setShowActivity(false)
+    }
+    const handleOpenCommentsEvent = (evt) => {
+      if (!evt?.detail?.documentId || evt.detail.documentId === docId) {
+        setShowComments(true)
+        setShowActivity(false)
+      }
+    }
+    window.addEventListener("codraft-open-comments", handleOpenCommentsEvent)
+    return () => {
+      window.removeEventListener("codraft-open-comments", handleOpenCommentsEvent)
+    }
+  }, [searchParams, docId])
+
+  // Always hydrate local comments, activities, and versions into Yjs and persist incoming peer comments
+  useEffect(() => {
+    if (!ydoc || !docId) return
+    const commentsMap = ydoc.getMap("codraft-comments")
+    const activitiesMap = ydoc.getMap("codraft-activities")
+    const versionsMap = ydoc.getMap("codraft-versions")
+
+    let active = true
+    const hydrateFromDb = async () => {
+      try {
+        const [{ data: cRows }, { data: aRows }, { data: vRows }] = await Promise.all([
+          supabase.from("document_comments").select("*").eq("document_id", docId),
+          supabase.from("document_activities").select("*").eq("document_id", docId),
+          supabase.from("document_versions").select("*").eq("doc_id", docId),
+        ])
+        if (!active) return
+
+        ;(cRows || []).forEach((row) => {
+          if (row?.id && !commentsMap.has(row.id)) commentsMap.set(row.id, row)
+        })
+        ;(aRows || []).forEach((row) => {
+          if (row?.id && !activitiesMap.has(row.id)) activitiesMap.set(row.id, row)
+        })
+        ;(vRows || []).forEach((row) => {
+          if (row?.id && !versionsMap.has(row.id)) versionsMap.set(row.id, row)
+        })
+      } catch {
+        // ignore hydration errors
+      }
+    }
+
+    const syncCommentsState = () => {
+      let openCount = 0
+      commentsMap.forEach((item, key) => {
+        if (!item) return
+        const id = item.id || key
+        if (!item.parent_id && !item.resolved_at) {
+          openCount += 1
+        }
+        supabase
+          .from("document_comments")
+          .upsert({ ...item, id }, { onConflict: "id" })
+          .then(() => {})
+          .catch(() => {})
+      })
+      setOpenCommentsCount(openCount)
+    }
+
+    hydrateFromDb().then(() => {
+      if (active) syncCommentsState()
+    })
+    commentsMap.observe(syncCommentsState)
+    return () => {
+      active = false
+      commentsMap.unobserve(syncCommentsState)
+    }
+  }, [ydoc, docId])
+
+  // Receive real-time comment, @mention, and reply notifications broadcast over Yjs
   const seenNotifIdsRef = useRef(new Set())
   useEffect(() => {
     if (!ydoc || !user?.id || isPublicGuest) return
@@ -603,8 +680,13 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
 
         const targetLower = String(item.target_name || "").trim().toLowerCase()
         const senderLower = String(item.sender_email || "").trim().toLowerCase()
-        const isForMe = Boolean(targetLower && myNameLower && targetLower === myNameLower)
-        if (!isForMe || senderLower === myNameLower) return
+        const excluded = Array.isArray(item.exclude_targets)
+          ? item.exclude_targets.map((t) => String(t || "").trim().toLowerCase())
+          : []
+        const isBroadcast =
+          targetLower === "*" && senderLower !== myNameLower && !excluded.includes(myNameLower)
+        const isDirect = Boolean(targetLower && myNameLower && targetLower === myNameLower)
+        if ((!isBroadcast && !isDirect) || senderLower === myNameLower) return
 
         seenNotifIdsRef.current.add(id)
         supabase
@@ -1934,12 +2016,17 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
                     setShowComments((prev) => !prev)
                     setShowActivity(false)
                   }}
-                  className={`icon-button ${showComments ? "active" : ""}`}
+                  className={`icon-button comment-toggle-btn ${showComments ? "active" : ""}`}
                   title="Comments & @Mentions"
-                  aria-label="Toggle comments panel"
+                  aria-label={`Toggle comments panel${openCommentsCount > 0 ? ` (${openCommentsCount} open)` : ""}`}
                   aria-pressed={showComments}
                 >
                   <MessageSquare size={18} />
+                  {openCommentsCount > 0 && (
+                    <span className="comment-count-badge">
+                      {openCommentsCount > 9 ? "9+" : openCommentsCount}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -1956,7 +2043,11 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
                 </button>
               </>
             )}
-            <NotificationBell user={isPublicGuest ? null : user} variant="toolbar" />
+            <NotificationBell
+              user={isPublicGuest ? null : user}
+              variant="toolbar"
+              localAuthorName={collaboratorIdentity.name}
+            />
             <button
               type="button"
               onClick={toggleTheme}
@@ -1976,7 +2067,11 @@ const Tiptap = ({ docId, user, isPublicGuest = false, isCollabLink = false }) =>
             <Collaborators provider={provider} />
           </div>
           <div className="mobile-header-actions">
-            <NotificationBell user={isPublicGuest ? null : user} variant="toolbar" />
+            <NotificationBell
+              user={isPublicGuest ? null : user}
+              variant="toolbar"
+              localAuthorName={collaboratorIdentity.name}
+            />
             <button
               type="button"
               className="hamburger-button"

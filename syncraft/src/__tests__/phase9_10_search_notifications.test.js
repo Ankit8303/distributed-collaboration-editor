@@ -17,6 +17,15 @@ const mockUpdateEq = jest.fn();
 
 jest.mock("../components/supabase_client", () => ({
   supabase: {
+    channel: () => ({
+      on: function () {
+        return this;
+      },
+      subscribe: function () {
+        return this;
+      },
+    }),
+    removeChannel: jest.fn(),
     from: () => ({
       select: () => ({
         eq: () => ({
@@ -36,6 +45,7 @@ jest.mock("../components/supabase_client", () => ({
 
 import { filterDocuments } from "../utils/documentFilter";
 import NotificationsPage from "../components/NotificationsPage";
+import NotificationBell from "../components/NotificationBell";
 
 describe("Phase 9 & 10 — Global Search Filters & Notification Center (F56, F57, F59)", () => {
   beforeEach(() => {
@@ -138,5 +148,43 @@ describe("Phase 9 & 10 — Global Search Filters & Notification Center (F56, F57
     await waitFor(() => {
       expect(mockUpdateEq).toHaveBeenCalledWith("is_read", false);
     });
+  });
+
+  test("NotificationBell ignores self-authored notifications and displays remote ones", async () => {
+    mockNotifLimit.mockResolvedValueOnce({
+      data: [
+        {
+          id: "n-self",
+          document_id: "doc-1",
+          sender_email: "Cobalt Fox",
+          message: "Cobalt Fox commented on Doc",
+          is_read: false,
+          created_at: "2026-12-03T06:00:00Z",
+        },
+        {
+          id: "n-other",
+          document_id: "doc-1",
+          sender_email: "Amber Owl",
+          message: "Amber Owl commented on Doc",
+          is_read: false,
+          created_at: "2026-12-03T06:01:00Z",
+        },
+      ],
+      error: null,
+    });
+
+    render(
+      <NotificationBell
+        user={{ id: "local-user", email: "user@codraft.local" }}
+        variant="toolbar"
+        localAuthorName="Cobalt Fox"
+      />
+    );
+
+    const bellBtn = await screen.findByRole("button", { name: /notifications \(1 unread\)/i });
+    fireEvent.click(bellBtn);
+
+    expect(await screen.findByText("Amber Owl commented on Doc")).toBeInTheDocument();
+    expect(screen.queryByText("Cobalt Fox commented on Doc")).not.toBeInTheDocument();
   });
 });

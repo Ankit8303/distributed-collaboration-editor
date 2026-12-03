@@ -268,9 +268,33 @@ describe("Phase 5 — Comments, Replies, @Mentions, Resolve & Activity Feed (F34
       await screen.findByText(/Cobalt Fox commented: "Hey @Amber Owl review this!"/i)
     ).toBeInTheDocument();
 
-    // Verify notification was pushed to Yjs for Amber Owl
+    // Verify notification was pushed to Yjs for Amber Owl and broadcast to all other peers
     const notifs = Array.from(docB.getMap("codraft-notifications").values());
     expect(notifs.some((n) => n.target_name === "Amber Owl" && n.event_type === "mention")).toBe(true);
+    expect(
+      notifs.some(
+        (n) =>
+          n.target_name === "*" &&
+          Array.isArray(n.exclude_targets) &&
+          n.exclude_targets.includes("amber owl")
+      )
+    ).toBe(true);
+
+    // Normal comment (without @mention) still broadcasts a notification to everyone else
+    fireEvent.change(composer, { target: { value: "General feedback for everyone" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /post comment/i })[0]);
+
+    await waitFor(() => {
+      const latestNotifs = Array.from(docA.getMap("codraft-notifications").values());
+      expect(
+        latestNotifs.some(
+          (n) =>
+            n.target_name === "*" &&
+            n.event_type === "comment" &&
+            n.message.includes("General feedback for everyone")
+        )
+      ).toBe(true);
+    });
 
     act(() => {
       docA.destroy();

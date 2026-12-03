@@ -225,6 +225,29 @@
   transform: scale(0.95);
 }
 
+.comment-toggle-btn {
+  position: relative;
+}
+
+.comment-count-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #0f766e;
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #ffffff;
+  pointer-events: none;
+}
+
 /* Logout Button Special Styling */
 .logout-button:hover {
   background: #fee;

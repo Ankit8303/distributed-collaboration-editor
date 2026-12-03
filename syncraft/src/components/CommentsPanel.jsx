@@ -252,6 +252,7 @@ export default function CommentsPanel({
       }
     }
 
+    let sentBroadcast = false;
     if (parentComment?.author_id && !notifiedKeys.has(String(parentComment.author_email || "").toLowerCase())) {
       if (parentComment.author_id !== user?.id) {
         await sendUserNotification({
@@ -276,6 +277,21 @@ export default function CommentsPanel({
           message: `${displayAuthor} replied to your comment in "${documentTitle || "Untitled Document"}"`,
         });
       }
+    }
+
+    // Always notify all other collaborators on the document when a comment or reply is posted
+    if (!sentBroadcast) {
+      pushYjsNotification({
+        target_name: "*",
+        exclude_targets: Array.from(notifiedKeys),
+        role: "collaborator",
+        event_type: eventType || "comment",
+        message:
+          eventType === "reply"
+            ? `${displayAuthor} replied in "${documentTitle || "Untitled Document"}": ${bodyText.slice(0, 90)}`
+            : `${displayAuthor} commented on "${documentTitle || "Untitled Document"}": ${bodyText.slice(0, 90)}`,
+      });
+      sentBroadcast = true;
     }
   };
 
